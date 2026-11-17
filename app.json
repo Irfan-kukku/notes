@@ -12,12 +12,22 @@
       "bundleIdentifier": "com.notes.private",
       "googleServicesFile": "./config/firebase/ios/GoogleService-Info.plist",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "Notes uses the camera to capture encrypted photos and videos.",
+        "NSMicrophoneUsageDescription": "Notes uses the microphone to record encrypted voice messages.",
+        "NSFaceIDUsageDescription": "Notes uses Face ID to unlock your private vault.",
+        "NSPhotoLibraryUsageDescription": "Notes accesses your photo library to send encrypted media."
       }
     },
     "android": {
       "package": "com.notes.private",
-      "googleServicesFile": "./config/firebase/android/google-services.json"
+      "googleServicesFile": "./config/firebase/android/google-services.json",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
     },
     "extra": {
       "eas": {
