@@ -24,6 +24,12 @@
       "android": {
         "buildType": "apk"
       }
+    },
+    "livecontainer": {
+      "ios": {
+        "withoutCredentials": true,
+        "simulator": false
+      }
     }
   }
 }
