@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isPrivatePairMember() {
+      let pair = get(/databases/$(database)/documents/privatePair/config).data;
+      return isAuthenticated() && pair.members.size() == 2 && request.auth.uid in pair.members;
+    }
+
+    function isAuthorizedParticipant(roomId) {
+      let room = get(/databases/$(database)/documents/conversations/$(roomId)).data;
+      return isPrivatePairMember() &&
+        room.participants.size() == 2 &&
+        room.participants == get(/databases/$(database)/documents/privatePair/config).data.members &&
+        request.auth.uid in room.participants;
+    }
+
+    match /privatePair/config {
+      allow read: if isPrivatePairMember();
+      allow write: if false;
+    }
+
+    match /conversations/{roomId} {
+      allow read: if isAuthorizedParticipant(roomId);
+      allow create: if isPrivatePairMember() &&
+        request.resource.data.participants.size() == 2 &&
+        request.resource.data.participants == get(/databases/$(database)/documents/privatePair/config).data.members;
+      allow update: if isAuthorizedParticipant(roomId) &&
+        request.resource.data.participants == resource.data.participants;
+
+      match /preKeyBundles/{deviceId} {
+        allow read: if isAuthorizedParticipant(roomId);
+        allow write: if isAuthorizedParticipant(roomId) &&
+          request.resource.data.userId == request.auth.uid &&
+          !('privateKey' in request.resource.data);
+      }
+
+      match /tokens/{userId} {
+        allow read: if isAuthorizedParticipant(roomId) && request.auth.uid == userId;
+        allow write: if isAuthorizedParticipant(roomId) && request.auth.uid == userId;
+      }
+
+      match /presence/{userId} {
+        allow read: if isAuthorizedParticipant(roomId);
+        allow write: if isAuthorizedParticipant(roomId) && request.auth.uid == userId;
+      }
+
+      match /messages/{messageId} {
+        allow read: if isAuthorizedParticipant(roomId);
+        allow create: if isAuthorizedParticipant(roomId) &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.recipientId is string &&
+          request.resource.data.recipientId != request.auth.uid &&
+          request.resource.data.recipientId in get(/databases/$(database)/documents/conversations/$(roomId)).data.participants &&
+          request.resource.data.ciphertext is string &&
+          !('plaintext' in request.resource.data);
+        allow update: if isAuthorizedParticipant(roomId) &&
+          request.resource.data.senderId == resource.data.senderId &&
+          request.resource.data.recipientId == resource.data.recipientId &&
+          request.resource.data.ciphertext == resource.data.ciphertext &&
+          request.resource.data.signalMessageType == resource.data.signalMessageType &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['deliveryStatus', 'snapState', 'encryptedReactions', 'updatedAt']);
+        allow delete: if isAuthorizedParticipant(roomId);
+      }
+    }
+
+    match /privacyPolicy/{versionId} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}

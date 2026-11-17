@@ -1,0 +1,24 @@
+{
+  "name": "Notes",
+  "displayName": "Notes",
+  "expo": {
+    "name": "Notes",
+    "slug": "notes",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "owner": "brokenkeyboards-team",
+    "ios": {
+      "bundleIdentifier": "com.notes.private",
+      "googleServicesFile": "./config/firebase/ios/GoogleService-Info.plist"
+    },
+    "android": {
+      "package": "com.notes.private",
+      "googleServicesFile": "./config/firebase/android/google-services.json"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "e76f8959-5796-45c1-b6ef-96dec8148a12"
+      }
+    }
+  }
+}
