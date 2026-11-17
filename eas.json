@@ -1,33 +1,34 @@
 {
   "cli": {
-    "version": ">= 12.0.0"
+    "version": ">= 12.0.0",
+    "appVersionSource": "remote"
   },
   "build": {
-    "development": {
-      "developmentClient": true,
-      "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      }
-    },
-    "preview": {
-      "distribution": "internal",
-      "android": {
+    "android": {
+      "development": {
+        "developmentClient": true,
+        "distribution": "internal",
         "buildType": "apk"
       },
-      "ios": {
-        "simulator": false
-      }
-    },
-    "production": {
-      "distribution": "internal",
-      "android": {
+      "preview": {
+        "distribution": "internal",
+        "buildType": "apk"
+      },
+      "production": {
+        "distribution": "internal",
         "buildType": "apk"
       }
     },
-    "livecontainer": {
-      "ios": {
-        "withoutCredentials": true
+    "ios": {
+      "development": {
+        "developmentClient": true,
+        "distribution": "internal"
+      },
+      "preview": {
+        "distribution": "internal"
+      },
+      "production": {
+        "distribution": "internal"
       }
     }
   }
