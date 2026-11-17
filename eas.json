@@ -36,6 +36,18 @@
       "ios": {
         "simulator": true
       }
+    },
+    "android-apk": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "ios-unsigned": {
+      "distribution": "internal",
+      "ios": {
+        "simulator": false
+      }
     }
   }
 }
