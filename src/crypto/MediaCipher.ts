@@ -52,7 +52,7 @@ export class MediaCipher {
 
     if (
       computedHmac.length !== expectedHmac.length ||
-      !QuickCrypto.timingSafeEqual(computedHmac, expectedHmac)
+     !constantTimeEqual(computedHmac, expectedHmac)
     ) {
       throw new Error('Encrypted attachment failed HMAC verification');
     }
@@ -68,4 +68,12 @@ export class MediaCipher {
 
 function vaultKeyFromSlice(buf: Buffer): Buffer {
   return buf;
+}
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
 }
