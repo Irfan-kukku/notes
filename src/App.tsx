@@ -1,3 +1,6 @@
+import 'react-native-get-random-values';
+import { install } from 'react-native-quick-crypto';
+install();
 import React, { useState, useCallback } from 'react';
 import { StatusBar } from 'react-native';
 import { AppStateShield } from './security/AppStateShield';
