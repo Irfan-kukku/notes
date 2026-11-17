@@ -8,7 +8,14 @@ const VAULT_MASTER_KEY_SERVICE = 'com.folionotes.vault.masterkey';
 const DEFAULT_TRIGGER_SHA256 = QuickCrypto.createHash('sha256')
   .update('irfuuu', 'utf8')
   .digest('hex');
-
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
 export class BiometricGate {
   static matchesSecretTrigger(candidateInput: string, storedDigestHex = DEFAULT_TRIGGER_SHA256): boolean {
     const normalized = candidateInput.trim().toLowerCase();
@@ -18,7 +25,7 @@ export class BiometricGate {
       .digest();
     const expectedBuffer = Buffer.from(storedDigestHex, 'hex');
     if (candidateHash.length !== expectedBuffer.length) return false;
-    return QuickCrypto.timingSafeEqual(candidateHash, expectedBuffer);
+    return constantTimeEqual(candidateHash, expectedBuffer);
   }
 
   static async authenticateAndUnsealVaultKey(): Promise<Buffer | null> {
