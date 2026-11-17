@@ -7,47 +7,25 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      },
-      "ios": {
-        "simulator": false
-      }
+      "android": { "buildType": "apk" },
+      "ios": { "simulator": false }
     },
     "preview": {
       "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      },
-      "ios": {
-        "simulator": false
-      }
+      "android": { "buildType": "apk" },
+      "ios": { "simulator": false }
     },
     "production": {
       "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      },
-      "ios": {
-        "simulator": false
-      }
+      "android": { "buildType": "apk" },
+      "ios": { "simulator": false }
     },
     "ios-simulator": {
-      "ios": {
-        "simulator": true
-      }
+      "ios": { "simulator": true }
     },
     "android-apk": {
       "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      }
-    },
-    "ios-unsigned": {
-      "distribution": "internal",
-      "ios": {
-        "simulator": false
-      }
+      "android": { "buildType": "apk" }
     }
   }
 }
