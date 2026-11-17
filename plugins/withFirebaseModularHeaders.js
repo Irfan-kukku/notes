@@ -27,6 +27,23 @@ module.exports = function withFirebaseModularHeaders(config) {
         podfile += `\npost_install do |installer|${fmtFix}\nend\n`;
       }
     }
+    if (!podfile.includes("gRPC-Core.modulemap")) {
+const grpcFix = `
+require 'fileutils'
+src_map = File.join(installer.sandbox.root, 'Target Support Files/gRPC-Core/gRPC-Core.modulemap')
+dst_dir = File.join(installer.sandbox.root, 'Headers/Private/grpc')
+dst_map = File.join(dst_dir, 'gRPC-Core.modulemap')
+if File.exist?(src_map) && !File.exist?(dst_map)
+  FileUtils.mkdir_p(dst_dir)
+FileUtils.cp(src_map, dst_map)
+end`;
+      if (podfile.includes("post_install do |installer|")) {
+        podfile = podfile.replace(
+          "post_install do |installer|",
+          `post_install do |installer|${grpcFix}`
+        );
+      }
+    }
     config.modResults.contents = podfile;
     return config;
   });
