@@ -5,6 +5,9 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "owner": "brokenkeyboards-team",
+    "plugins": [
+      "./plugins/withFirebaseModularHeaders"
+    ],
     "ios": {
       "bundleIdentifier": "com.notes.private",
       "googleServicesFile": "./config/firebase/ios/GoogleService-Info.plist",
