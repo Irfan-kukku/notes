@@ -4,31 +4,37 @@
     "appVersionSource": "remote"
   },
   "build": {
-    "android": {
-      "development": {
-        "developmentClient": true,
-        "distribution": "internal",
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": {
         "buildType": "apk"
       },
-      "preview": {
-        "distribution": "internal",
-        "buildType": "apk"
-      },
-      "production": {
-        "distribution": "internal",
-        "buildType": "apk"
+      "ios": {
+        "simulator": false
       }
     },
-    "ios": {
-      "development": {
-        "developmentClient": true,
-        "distribution": "internal"
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
       },
-      "preview": {
-        "distribution": "internal"
+      "ios": {
+        "simulator": false
+      }
+    },
+    "production": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
       },
-      "production": {
-        "distribution": "internal"
+      "ios": {
+        "simulator": false
+      }
+    },
+    "ios-simulator": {
+      "ios": {
+        "simulator": true
       }
     }
   }
