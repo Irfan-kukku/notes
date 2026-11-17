@@ -1,26 +1,21 @@
+import QuickCrypto from 'react-native-quick-crypto';
 import {
-  PrivateKey,
-  PublicKey,
-  IdentityKeyPair,
-  PreKeyBundle,
-  PreKeyRecord,
-  SignedPreKeyRecord,
+  SignalProtocolAddress,
   SessionBuilder,
   SessionCipher,
-  ProtocolAddress,
-  CiphertextMessage,
-  Fingerprint,
-} from '@signalapp/libsignal-client';
+  KeyHelper,
+  Direction,
+  KeyPairType,
+} from '@privacyresearch/libsignal-protocol-typescript';
+import * as Keychain from 'react-native-keychain';
 import { DecryptedMessageContent } from '../types';
 import {
-  PersistentIdentityKeyStore,
-  PersistentPreKeyStore,
-  PersistentSignedPreKeyStore,
-  PersistentSessionStore,
-  PersistentKyberPreKeyStore,
+  PersistentSignalProtocolStore,
   PREKEY_POOL_START,
   PREKEY_POOL_SIZE,
 } from './PersistentSignalStores';
+
+const SIGNED_PREKEY_SIG_SERVICE = 'com.folionotes.signal.signed-prekey-sig.1';
 
 export interface PublicPreKeyBundleDTO {
   userId: string;
@@ -34,16 +29,16 @@ export interface PublicPreKeyBundleDTO {
   oneTimePreKeyPublicBase64: string;
 }
 
+function toArrayBuffer(b64: string): ArrayBuffer {
+  const buf = Buffer.from(b64, 'base64');
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+}
+
 export class SignalE2EEEngine {
-  private identityKeyPair!: IdentityKeyPair;
+  private readonly store = new PersistentSignalProtocolStore();
+  private identityKeyPair!: KeyPairType;
   private registrationId!: number;
   private localDeviceId = 1;
-
-  private readonly sessionStore = new PersistentSessionStore();
-  private readonly identityStore = new PersistentIdentityKeyStore();
-  private readonly preKeyStore = new PersistentPreKeyStore();
-  private readonly signedPreKeyStore = new PersistentSignedPreKeyStore();
-  private readonly kyberPreKeyStore = new PersistentKyberPreKeyStore();
   private initialized = false;
   private initializationPromise: Promise<void> | null = null;
 
@@ -51,9 +46,14 @@ export class SignalE2EEEngine {
     if (this.initialized) return;
     if (!this.initializationPromise) {
       this.initializationPromise = (async () => {
-        await this.identityStore.initialize();
-        this.identityKeyPair = this.identityStore.getIdentityKeyPair();
-        this.registrationId = this.identityStore.getLocalRegistrationId();
+        await this.store.initialize();
+        const kp = await this.store.getIdentityKeyPair();
+        const regId = await this.store.getLocalRegistrationId();
+        if (!kp || regId === undefined) {
+          throw new Error('Failed to initialize persistent Signal identity.');
+        }
+        this.identityKeyPair = kp;
+        this.registrationId = regId;
         this.initialized = true;
       })();
     }
@@ -62,112 +62,104 @@ export class SignalE2EEEngine {
 
   async initializeDeviceIdentity(userId: string): Promise<PublicPreKeyBundleDTO & { userId: string }> {
     await this.ensureInitialized();
-
-    // Keep a small reserve of one-time prekeys on-device. The private records
-    // never leave secure storage; only the selected public key is published.
     await this.ensureOneTimePreKeyPool();
-    const availablePreKeyIds = await this.preKeyStore.listAvailablePreKeyIds();
-    const oneTimePreKeyId = availablePreKeyIds[0];
 
+    const availablePreKeyIds = await this.store.listAvailablePreKeyIds();
+    const oneTimePreKeyId = availablePreKeyIds[0];
     if (oneTimePreKeyId === undefined) {
       throw new Error('No one-time prekeys are available. Refusing to publish a reusable prekey.');
     }
 
-    const preKeyRecord = await this.preKeyStore.loadPreKey(oneTimePreKeyId);
-    const preKeyPublic = preKeyRecord.publicKey();
-
-    const signedPreKeyId = 1;
-    let signedPreKeyRecord: SignedPreKeyRecord;
-    try {
-      signedPreKeyRecord = await this.signedPreKeyStore.loadSignedPreKey(signedPreKeyId);
-    } catch {
-      const signedPreKeyPrivate = PrivateKey.generate();
-      const signedPreKeyPublic = signedPreKeyPrivate.getPublicKey();
-      const signature = this.identityKeyPair.privateKey.sign(signedPreKeyPublic.serialize());
-      signedPreKeyRecord = SignedPreKeyRecord.new(
-        signedPreKeyId,
-        Date.now(),
-        signedPreKeyPublic,
-        signedPreKeyPrivate,
-        signature
-      );
-      await this.signedPreKeyStore.saveSignedPreKey(signedPreKeyId, signedPreKeyRecord);
+    const preKeyPair = await this.store.loadPreKey(oneTimePreKeyId);
+    if (!preKeyPair) {
+      throw new Error('Selected one-time prekey missing from secure store.');
     }
 
-    const signedPreKeyPublic = signedPreKeyRecord.publicKey();
-    const signature = signedPreKeyRecord.signature();
+    const signedPreKeyId = 1;
+    let signedPreKeyPair = await this.store.loadSignedPreKey(signedPreKeyId);
+    let sigResult = await Keychain.getGenericPassword({ service: SIGNED_PREKEY_SIG_SERVICE });
+    let signedPreKeySignatureBase64 =
+      sigResult && typeof sigResult.password === 'string' ? sigResult.password : null;
+
+    if (!signedPreKeyPair || !signedPreKeySignatureBase64) {
+      const generated = await KeyHelper.generateSignedPreKey(this.identityKeyPair, signedPreKeyId);
+      signedPreKeyPair = generated.keyPair;
+      signedPreKeySignatureBase64 = Buffer.from(generated.signature).toString('base64');
+      await this.store.storeSignedPreKey(signedPreKeyId, signedPreKeyPair);
+      await Keychain.setGenericPassword('folio-signal', signedPreKeySignatureBase64, {
+        service: SIGNED_PREKEY_SIG_SERVICE,
+        accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+        securityLevel: Keychain.SECURITY_LEVEL.SECURE_HARDWARE,
+      });
+    }
 
     return {
       userId,
       registrationId: this.registrationId,
       deviceId: this.localDeviceId,
-      identityKeyBase64: Buffer.from(this.identityKeyPair.publicKey.serialize()).toString('base64'),
+      identityKeyBase64: Buffer.from(this.identityKeyPair.pubKey).toString('base64'),
       signedPreKeyId,
-      signedPreKeyPublicBase64: Buffer.from(signedPreKeyPublic.serialize()).toString('base64'),
-      signedPreKeySignatureBase64: Buffer.from(signature).toString('base64'),
+      signedPreKeyPublicBase64: Buffer.from(signedPreKeyPair.pubKey).toString('base64'),
+      signedPreKeySignatureBase64,
       oneTimePreKeyId,
-      oneTimePreKeyPublicBase64: Buffer.from(preKeyPublic.serialize()).toString('base64'),
+      oneTimePreKeyPublicBase64: Buffer.from(preKeyPair.pubKey).toString('base64'),
     };
   }
 
   private async ensureOneTimePreKeyPool(): Promise<void> {
-    const existing = await this.preKeyStore.listAvailablePreKeyIds();
+    const existing = await this.store.listAvailablePreKeyIds();
     const missing = PREKEY_POOL_SIZE - existing.length;
-
     if (missing <= 0) return;
 
     const existingSet = new Set(existing);
     let created = 0;
-    for (let id = PREKEY_POOL_START; id < PREKEY_POOL_START + PREKEY_POOL_SIZE && created < missing; id += 1) {
+    for (
+      let id = PREKEY_POOL_START;
+      id < PREKEY_POOL_START + PREKEY_POOL_SIZE && created < missing;
+      id += 1
+    ) {
       if (existingSet.has(id)) continue;
-
-      const privateKey = PrivateKey.generate();
-      const record = PreKeyRecord.new(id, privateKey.getPublicKey(), privateKey);
-      await this.preKeyStore.savePreKey(id, record);
+      const preKey = await KeyHelper.generatePreKey(id);
+      await this.store.storePreKey(id, preKey.keyPair);
       created += 1;
     }
   }
 
   async establishSessionWithPeer(peerBundle: PublicPreKeyBundleDTO): Promise<void> {
-
     await this.ensureInitialized();
-    const peerAddress = ProtocolAddress.new(peerBundle.userId, peerBundle.deviceId);
-    const identityKey = PublicKey.deserialize(Buffer.from(peerBundle.identityKeyBase64, 'base64'));
-    const signedPreKey = PublicKey.deserialize(Buffer.from(peerBundle.signedPreKeyPublicBase64, 'base64'));
-    const oneTimePreKey = PublicKey.deserialize(Buffer.from(peerBundle.oneTimePreKeyPublicBase64, 'base64'));
-    const signature = Buffer.from(peerBundle.signedPreKeySignatureBase64, 'base64');
+    const peerAddress = new SignalProtocolAddress(peerBundle.userId, peerBundle.deviceId);
+    const identityKeyBuf = toArrayBuffer(peerBundle.identityKeyBase64);
 
-    if (!(await this.identityStore.isTrustedIdentity(peerAddress, identityKey))) {
+    // Explicitly await trust check to prevent unawaited trust-check bypass
+    const trusted = await this.store.isTrustedIdentity(
+      peerAddress.getName(),
+      identityKeyBuf,
+      Direction.SENDING
+    );
+    if (!trusted) {
       throw new Error('Peer identity changed. Compare safety numbers before accepting the new identity.');
     }
 
-    const bundle = PreKeyBundle.new(
-      peerBundle.registrationId,
-      peerBundle.deviceId,
-      peerBundle.oneTimePreKeyId,
-      oneTimePreKey,
-      peerBundle.signedPreKeyId,
-      signedPreKey,
-      signature,
-      identityKey
-    );
+    await this.store.saveIdentity(peerAddress.toString(), identityKeyBuf);
 
-    await this.identityStore.saveIdentity(peerAddress, identityKey);
+    // Restore existing ratchet session across app restarts
+    const existingSession = await this.store.loadSession(peerAddress.toString());
+    if (existingSession) return;
 
-    // Reopening Folio Notes must restore the existing ratchet instead of
-    // trying to establish a brand-new session from the same one-time prekey.
-    // This is what makes app restarts transparent to the two users.
-    if (await this.sessionStore.containsSession(peerAddress)) return;
-
-    const builder = new SessionBuilder(
-      this.sessionStore as any,
-      this.preKeyStore as any,
-      this.signedPreKeyStore as any,
-      this.kyberPreKeyStore as any,
-      this.identityStore as any,
-      peerAddress
-    );
-    await builder.processPreKeyBundle(bundle);
+    const builder = new SessionBuilder(this.store, peerAddress);
+    await builder.processPreKey({
+      registrationId: peerBundle.registrationId,
+      identityKey: identityKeyBuf,
+      signedPreKey: {
+        keyId: peerBundle.signedPreKeyId,
+        publicKey: toArrayBuffer(peerBundle.signedPreKeyPublicBase64),
+        signature: toArrayBuffer(peerBundle.signedPreKeySignatureBase64),
+      },
+      preKey: {
+        keyId: peerBundle.oneTimePreKeyId,
+        publicKey: toArrayBuffer(peerBundle.oneTimePreKeyPublicBase64),
+      },
+    });
   }
 
   async encryptMessage(
@@ -175,21 +167,19 @@ export class SignalE2EEEngine {
     payload: DecryptedMessageContent
   ): Promise<{ ciphertextBase64: string; messageType: number }> {
     await this.ensureInitialized();
-    const peerAddress = ProtocolAddress.new(recipientUserId, 1);
-    const cipher = new SessionCipher(
-      this.sessionStore as any,
-      this.preKeyStore as any,
-      this.signedPreKeyStore as any,
-      this.kyberPreKeyStore as any,
-      this.identityStore as any,
-      peerAddress
-    );
+    const peerAddress = new SignalProtocolAddress(recipientUserId, 1);
+    const cipher = new SessionCipher(this.store, peerAddress);
 
-    const serialized = Buffer.from(JSON.stringify(payload), 'utf8');
-    const encrypted: CiphertextMessage = await cipher.encrypt(serialized);
+    const utf8Bytes = Buffer.from(JSON.stringify(payload), 'utf8');
+    const arrayBuf = utf8Bytes.buffer.slice(
+      utf8Bytes.byteOffset,
+      utf8Bytes.byteOffset + utf8Bytes.byteLength
+    );
+    const encrypted = await cipher.encrypt(arrayBuf);
+
     return {
-      ciphertextBase64: Buffer.from(encrypted.serialize()).toString('base64'),
-      messageType: encrypted.type(),
+      ciphertextBase64: Buffer.from(encrypted.body ?? '', 'binary').toString('base64'),
+      messageType: encrypted.type,
     };
   }
 
@@ -199,41 +189,42 @@ export class SignalE2EEEngine {
     messageType: number
   ): Promise<DecryptedMessageContent> {
     await this.ensureInitialized();
-    const peerAddress = ProtocolAddress.new(senderUserId, 1);
-    const cipher = new SessionCipher(
-      this.sessionStore as any,
-      this.preKeyStore as any,
-      this.signedPreKeyStore as any,
-      this.kyberPreKeyStore as any,
-      this.identityStore as any,
-      peerAddress
-    );
+    const peerAddress = new SignalProtocolAddress(senderUserId, 1);
+    const cipher = new SessionCipher(this.store, peerAddress);
 
     const rawBytes = Buffer.from(ciphertextBase64, 'base64');
-    const decryptedBytes =
-      messageType === 3
-        ? await cipher.decryptPreKeyWhisperMessage(rawBytes)
-        : await cipher.decryptWhisperMessage(rawBytes);
+    const arrayBuf = rawBytes.buffer.slice(
+      rawBytes.byteOffset,
+      rawBytes.byteOffset + rawBytes.byteLength
+    );
 
-    return JSON.parse(Buffer.from(decryptedBytes).toString('utf8')) as DecryptedMessageContent;
+    const decryptedBuf =
+      messageType === 3
+        ? await cipher.decryptPreKeyWhisperMessage(arrayBuf, 'binary')
+        : await cipher.decryptWhisperMessage(arrayBuf, 'binary');
+
+    return JSON.parse(Buffer.from(decryptedBuf).toString('utf8')) as DecryptedMessageContent;
   }
 
   generateSafetyNumber(localUserId: string, peerUserId: string, peerIdentityKeyBase64: string): string {
-    if (!this.identityKeyPair) throw new Error('Signal identity has not been initialized.');
-    const peerKey = PublicKey.deserialize(Buffer.from(peerIdentityKeyBase64, 'base64'));
-    const fingerprint = Fingerprint.new(
-      5200,
-      1,
-      Buffer.from(localUserId, 'utf8'),
-      this.identityKeyPair.publicKey,
-      Buffer.from(peerUserId, 'utf8'),
-      peerKey
-    );
-    return fingerprint.displayableFingerprint().toString();
+    if (!this.identityKeyPair) {
+      throw new Error('Signal identity has not been initialized.');
+    }
+    const localPair = `${localUserId}:${Buffer.from(this.identityKeyPair.pubKey).toString('base64')}`;
+    const peerPair = `${peerUserId}:${peerIdentityKeyBase64}`;
+    const ordered = [localPair, peerPair].sort().join('|');
+
+    const digest = QuickCrypto.createHash('sha256').update(ordered).digest();
+    const digits: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const val = digest.readUInt16BE((i * 2) % digest.length) % 100000;
+      digits.push(String(val).padStart(5, '0'));
+    }
+    return digits.join(' ');
   }
 
   async revokePeerDevice(peerUserId: string, deviceId = 1): Promise<void> {
     await this.ensureInitialized();
-    await this.sessionStore.deleteSession(ProtocolAddress.new(peerUserId, deviceId));
+    await this.store.removeSession(new SignalProtocolAddress(peerUserId, deviceId).toString());
   }
 }
