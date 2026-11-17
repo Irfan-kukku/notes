@@ -1,30 +1,18 @@
 import * as Keychain from 'react-native-keychain';
 import {
-  IdentityKeyPair,
-  PublicKey,
-  ProtocolAddress,
-  PreKeyRecord,
-  SignedPreKeyRecord,
-  SessionRecord,
-  KyberPreKeyRecord,
-  InMemorySessionStore,
-  InMemoryPreKeyStore,
-  InMemorySignedPreKeyStore,
-  InMemoryKyberPreKeyStore,
-} from '@signalapp/libsignal-client';
+  StorageType,
+  Direction,
+  KeyPairType,
+  SessionRecordType,
+  KeyHelper,
+} from '@privacyresearch/libsignal-protocol-typescript';
 
 const SERVICE_PREFIX = 'com.folionotes.signal.';
 const PREKEY_POOL_START = 101;
 const PREKEY_POOL_SIZE = 20;
 const DEVICE_STATE_VERSION = 'v2';
 
-function preKeyService(id: number): string {
-  return `${SERVICE_PREFIX}prekey.${id}`;
-}
-
-function addressKey(address: ProtocolAddress): string {
-  return `${address.name()}.${address.deviceId()}`;
-}
+export { PREKEY_POOL_START, PREKEY_POOL_SIZE, DEVICE_STATE_VERSION };
 
 async function read(service: string): Promise<string | null> {
   const result = await Keychain.getGenericPassword({ service });
@@ -43,217 +31,158 @@ async function remove(service: string): Promise<void> {
   await Keychain.resetGenericPassword({ service });
 }
 
-function encode(bytes: Buffer | Uint8Array): string {
-  return Buffer.from(bytes).toString('base64');
+function encodeArrayBuffer(buf: ArrayBuffer): string {
+  return Buffer.from(buf).toString('base64');
 }
 
-function decode(value: string): Buffer {
-  return Buffer.from(value, 'base64');
+function decodeToArrayBuffer(b64: string): ArrayBuffer {
+  const buf = Buffer.from(b64, 'base64');
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
-export { PREKEY_POOL_START, PREKEY_POOL_SIZE, DEVICE_STATE_VERSION };
+function serializeKeyPair(kp: KeyPairType): string {
+  return JSON.stringify({
+    pubKey: encodeArrayBuffer(kp.pubKey),
+    privKey: encodeArrayBuffer(kp.privKey),
+  });
+}
 
-export class PersistentIdentityKeyStore {
-  private localIdentity!: IdentityKeyPair;
-  private registrationId!: number;
-  private readonly remoteMemory = new Map<string, PublicKey>();
+function deserializeKeyPair(raw: string): KeyPairType {
+  const parsed = JSON.parse(raw) as { pubKey: string; privKey: string };
+  return {
+    pubKey: decodeToArrayBuffer(parsed.pubKey),
+    privKey: decodeToArrayBuffer(parsed.privKey),
+  };
+}
+
+export class PersistentSignalProtocolStore implements StorageType {
+  private identityKeyPair: KeyPairType | undefined;
+  private registrationId: number | undefined;
+  private readonly remoteIdentities = new Map<string, ArrayBuffer>();
 
   async initialize(): Promise<void> {
-    const savedIdentity = await read(`${SERVICE_PREFIX}identity`);
-    const savedRegistration = await read(`${SERVICE_PREFIX}registration-id`);
+    const savedIdentity = await read(`${SERVICE_PREFIX}identity.v2`);
+    const savedRegistration = await read(`${SERVICE_PREFIX}registration-id.v2`);
 
     if (savedIdentity && savedRegistration) {
-      this.localIdentity = IdentityKeyPair.deserialize(decode(savedIdentity));
+      this.identityKeyPair = deserializeKeyPair(savedIdentity);
       this.registrationId = Number(savedRegistration);
       return;
     }
 
-    this.localIdentity = IdentityKeyPair.generate();
-    this.registrationId = Math.floor(1000 + Math.random() * 9000);
-    await write(`${SERVICE_PREFIX}identity`, encode(this.localIdentity.serialize()));
-    await write(`${SERVICE_PREFIX}registration-id`, String(this.registrationId));
+    this.identityKeyPair = await KeyHelper.generateIdentityKeyPair();
+    this.registrationId = KeyHelper.generateRegistrationId();
+    await write(`${SERVICE_PREFIX}identity.v2`, serializeKeyPair(this.identityKeyPair));
+    await write(`${SERVICE_PREFIX}registration-id.v2`, String(this.registrationId));
   }
 
-  getIdentityKeyPair(): IdentityKeyPair {
-    return this.localIdentity;
+  async getIdentityKeyPair(): Promise<KeyPairType | undefined> {
+    if (!this.identityKeyPair) {
+      const saved = await read(`${SERVICE_PREFIX}identity.v2`);
+      if (saved) this.identityKeyPair = deserializeKeyPair(saved);
+    }
+    return this.identityKeyPair;
   }
 
-  getLocalRegistrationId(): number {
+  async getLocalRegistrationId(): Promise<number | undefined> {
+    if (this.registrationId === undefined) {
+      const saved = await read(`${SERVICE_PREFIX}registration-id.v2`);
+      if (saved) this.registrationId = Number(saved);
+    }
     return this.registrationId;
   }
 
-  async saveIdentity(address: ProtocolAddress, identityKey: PublicKey): Promise<boolean> {
-    const key = addressKey(address);
-    const service = `${SERVICE_PREFIX}remote.${key}`;
-    const existing = this.remoteMemory.get(key) ?? await this.loadRemoteIdentity(service);
+  async isTrustedIdentity(
+    identifier: string,
+    identityKey: ArrayBuffer,
+    _direction: Direction
+  ): Promise<boolean> {
+    const cleanId = identifier.split('.')[0];
+    const existing =
+      this.remoteIdentities.get(cleanId) ??
+      (await this.loadRemoteIdentity(cleanId));
+    if (!existing) return true;
+    return Buffer.from(existing).equals(Buffer.from(identityKey));
+  }
+
+  async saveIdentity(encodedAddress: string, publicKey: ArrayBuffer): Promise<boolean> {
+    const cleanId = encodedAddress.split('.')[0];
+    const service = `${SERVICE_PREFIX}remote.${cleanId}`;
+    const existing =
+      this.remoteIdentities.get(cleanId) ??
+      (await this.loadRemoteIdentity(cleanId));
 
     if (existing) {
-      const unchanged = Buffer.from(existing.serialize()).equals(Buffer.from(identityKey.serialize()));
+      const unchanged = Buffer.from(existing).equals(Buffer.from(publicKey));
       if (!unchanged) {
-        throw new Error(`Remote identity changed for ${key}; require safety-number re-verification.`);
+        throw new Error(`Remote identity changed for ${cleanId}; require safety-number re-verification.`);
       }
       return false;
     }
 
-    this.remoteMemory.set(key, identityKey);
-    await write(service, encode(identityKey.serialize()));
+    this.remoteIdentities.set(cleanId, publicKey);
+    await write(service, encodeArrayBuffer(publicKey));
     return true;
   }
 
-  async isTrustedIdentity(address: ProtocolAddress, identityKey: PublicKey): Promise<boolean> {
-    const key = addressKey(address);
-    const existing = this.remoteMemory.get(key) ?? await this.loadRemoteIdentity(`${SERVICE_PREFIX}remote.${key}`);
-    if (!existing) return true;
-    return Buffer.from(existing.serialize()).equals(Buffer.from(identityKey.serialize()));
+  private async loadRemoteIdentity(cleanId: string): Promise<ArrayBuffer | undefined> {
+    const saved = await read(`${SERVICE_PREFIX}remote.${cleanId}`);
+    if (!saved) return undefined;
+    const buf = decodeToArrayBuffer(saved);
+    this.remoteIdentities.set(cleanId, buf);
+    return buf;
   }
 
-  async getIdentity(address: ProtocolAddress): Promise<PublicKey | undefined> {
-    const key = addressKey(address);
-    return this.remoteMemory.get(key) ?? await this.loadRemoteIdentity(`${SERVICE_PREFIX}remote.${key}`) ?? undefined;
+  async loadPreKey(keyId: string | number): Promise<KeyPairType | undefined> {
+    const saved = await read(`${SERVICE_PREFIX}prekey.${keyId}`);
+    return saved ? deserializeKeyPair(saved) : undefined;
   }
 
-  private async loadRemoteIdentity(service: string): Promise<PublicKey | null> {
-    const saved = await read(service);
-    if (!saved) return null;
-    const key = PublicKey.deserialize(decode(saved));
-    this.remoteMemory.set(service.replace(`${SERVICE_PREFIX}remote.`, ''), key);
-    return key;
-  }
-}
-
-export class PersistentPreKeyStore {
-  private readonly memory = new InMemoryPreKeyStore();
-
-  async loadPreKey(id: number): Promise<PreKeyRecord> {
-    const saved = await read(preKeyService(id));
-    if (saved) {
-      const record = PreKeyRecord.deserialize(decode(saved));
-      await this.memory.savePreKey(id, record);
-      return record;
-    }
-    return this.memory.loadPreKey(id);
+  async storePreKey(keyId: string | number, keyPair: KeyPairType): Promise<void> {
+    await write(`${SERVICE_PREFIX}prekey.${keyId}`, serializeKeyPair(keyPair));
   }
 
-  async savePreKey(id: number, record: PreKeyRecord): Promise<void> {
-    await this.memory.savePreKey(id, record);
-    await write(preKeyService(id), encode(record.serialize()));
-  }
-
-  async removePreKey(id: number): Promise<void> {
-    await this.memory.removePreKey(id);
-    await remove(preKeyService(id));
-  }
-
-  async containsPreKey(id: number): Promise<boolean> {
-    return (await read(preKeyService(id))) !== null;
+  async removePreKey(keyId: string | number): Promise<void> {
+    await remove(`${SERVICE_PREFIX}prekey.${keyId}`);
   }
 
   async listAvailablePreKeyIds(): Promise<number[]> {
     const ids: number[] = [];
     for (let id = PREKEY_POOL_START; id < PREKEY_POOL_START + PREKEY_POOL_SIZE; id += 1) {
-      if (await this.containsPreKey(id)) ids.push(id);
+      if ((await read(`${SERVICE_PREFIX}prekey.${id}`)) !== null) {
+        ids.push(id);
+      }
     }
     return ids;
   }
-}
 
-export class PersistentSignedPreKeyStore {
-  private readonly memory = new InMemorySignedPreKeyStore();
-
-  async loadSignedPreKey(id: number): Promise<SignedPreKeyRecord> {
-    const saved = await read(`${SERVICE_PREFIX}signed-prekey.${id}`);
-    if (saved) {
-      const record = SignedPreKeyRecord.deserialize(decode(saved));
-      await this.memory.saveSignedPreKey(id, record);
-      return record;
-    }
-    return this.memory.loadSignedPreKey(id);
+  async loadSignedPreKey(keyId: string | number): Promise<KeyPairType | undefined> {
+    const saved = await read(`${SERVICE_PREFIX}signed-prekey.${keyId}`);
+    return saved ? deserializeKeyPair(saved) : undefined;
   }
 
-  async saveSignedPreKey(id: number, record: SignedPreKeyRecord): Promise<void> {
-    await this.memory.saveSignedPreKey(id, record);
-    await write(`${SERVICE_PREFIX}signed-prekey.${id}`, encode(record.serialize()));
+  async storeSignedPreKey(keyId: string | number, keyPair: KeyPairType): Promise<void> {
+    await write(`${SERVICE_PREFIX}signed-prekey.${keyId}`, serializeKeyPair(keyPair));
   }
 
-  async removeSignedPreKey(id: number): Promise<void> {
-    await this.memory.removeSignedPreKey(id);
-    await remove(`${SERVICE_PREFIX}signed-prekey.${id}`);
+  async removeSignedPreKey(keyId: string | number): Promise<void> {
+    await remove(`${SERVICE_PREFIX}signed-prekey.${keyId}`);
   }
 
-  async containsSignedPreKey(id: number): Promise<boolean> {
-    return (await read(`${SERVICE_PREFIX}signed-prekey.${id}`)) !== null;
+  async loadSession(encodedAddress: string): Promise<SessionRecordType | undefined> {
+    const saved = await read(`${SERVICE_PREFIX}session.${encodedAddress}`);
+    return saved ?? undefined;
   }
 
-  async loadSignedPreKeys(): Promise<SignedPreKeyRecord[]> {
-    const records: SignedPreKeyRecord[] = [];
-    for (const id of [1]) {
-      if (await this.containsSignedPreKey(id)) records.push(await this.loadSignedPreKey(id));
-    }
-    return records;
-  }
-}
-
-export class PersistentSessionStore {
-  private readonly memory = new InMemorySessionStore();
-
-  async loadSession(address: ProtocolAddress): Promise<SessionRecord> {
-    const service = `${SERVICE_PREFIX}session.${addressKey(address)}`;
-    const saved = await read(service);
-    if (saved) return SessionRecord.deserialize(decode(saved));
-    return this.memory.loadSession(address);
+  async storeSession(encodedAddress: string, record: SessionRecordType): Promise<void> {
+    await write(`${SERVICE_PREFIX}session.${encodedAddress}`, record);
   }
 
-  async loadExistingSessions(addresses: ProtocolAddress[]): Promise<SessionRecord[]> {
-    return Promise.all(addresses.map((address) => this.loadSession(address)));
+  async removeSession(encodedAddress: string): Promise<void> {
+    await remove(`${SERVICE_PREFIX}session.${encodedAddress}`);
   }
 
-  async storeSession(address: ProtocolAddress, record: SessionRecord): Promise<void> {
-    await this.memory.storeSession(address, record);
-    await write(`${SERVICE_PREFIX}session.${addressKey(address)}`, encode(record.serialize()));
-  }
-
-  async containsSession(address: ProtocolAddress): Promise<boolean> {
-    return (await read(`${SERVICE_PREFIX}session.${addressKey(address)}`)) !== null;
-  }
-
-  async deleteSession(address: ProtocolAddress): Promise<void> {
-    await this.memory.deleteSession(address);
-    await remove(`${SERVICE_PREFIX}session.${addressKey(address)}`);
-  }
-
-  async deleteAllSessions(name: string): Promise<void> {
-    const deviceIds = await this.getSubDeviceSessions(name);
-    await Promise.all(deviceIds.map((deviceId) => this.deleteSession(ProtocolAddress.new(name, deviceId))));
-  }
-
-  async getSubDeviceSessions(name: string): Promise<number[]> {
-    return [1];
-  }
-}
-
-export class PersistentKyberPreKeyStore {
-  private readonly memory = new InMemoryKyberPreKeyStore();
-
-  async loadKyberPreKey(id: number): Promise<KyberPreKeyRecord> {
-    const saved = await read(`${SERVICE_PREFIX}kyber.${id}`);
-    if (saved) {
-      const record = KyberPreKeyRecord.deserialize(decode(saved));
-      await this.memory.saveKyberPreKey(id, record);
-      return record;
-    }
-    return this.memory.loadKyberPreKey(id);
-  }
-
-  async saveKyberPreKey(id: number, record: KyberPreKeyRecord): Promise<void> {
-    await this.memory.saveKyberPreKey(id, record);
-    await write(`${SERVICE_PREFIX}kyber.${id}`, encode(record.serialize()));
-  }
-
-  async containsKyberPreKey(id: number): Promise<boolean> {
-    return (await read(`${SERVICE_PREFIX}kyber.${id}`)) !== null;
-  }
-
-  async markKyberPreKeyUsed(id: number, signedPreKeyId: number, baseKey: PublicKey): Promise<boolean> {
-    return this.memory.markKyberPreKeyUsed(id, signedPreKeyId, baseKey);
+  async removeAllSessions(identifier: string): Promise<void> {
+    await remove(`${SERVICE_PREFIX}session.${identifier}.1`);
   }
 }
