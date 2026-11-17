@@ -9,15 +9,14 @@ module.exports = function withFirebaseModularHeaders(config) {
         (match) => `${match}\nuse_modular_headers!\n`
       );
     }
-    if (!podfile.includes("FMT_USE_CONSTEVAL=0")) {
+    if (!podfile.includes("fmt/include/fmt/base.h")) {
       const fmtFix = `
-    installer.pods_project.targets.each do |target|
-      if target.name == 'fmt'
-        target.build_configurations.each do |bc|
-          bc.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)']
-          bc.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] << 'FMT_USE_CONSTEVAL=0'
-        end
-      end
+    fmt_base_h = File.join(installer.sandbox.root, 'fmt/include/fmt/base.h')
+    if File.exist?(fmt_base_h)
+      File.chmod(0644, fmt_base_h)
+      text = File.read(fmt_base_h)
+      patched = text.gsub(/#\\s*define\\s+FMT_USE_CONSTEVAL\\s+1/, '#  define FMT_USE_CONSTEVAL 0')
+      File.write(fmt_base_h, patched) if patched != text
     end`;
       if (podfile.includes("post_install do |installer|")) {
         podfile = podfile.replace(
