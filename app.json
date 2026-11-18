@@ -13,12 +13,7 @@
           }
         }
       ],
-      "@react-native-firebase/app",
-      "@react-native-firebase/auth",
-      "@react-native-firebase/firestore",
-      "@react-native-firebase/functions",
-      "@react-native-firebase/messaging",
-      "@react-native-firebase/storage"
+      "@react-native-firebase/app"
     ],
     "ios": {
       "bundleIdentifier": "com.notes.private",
