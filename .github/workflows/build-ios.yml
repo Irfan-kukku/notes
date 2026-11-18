@@ -37,6 +37,19 @@ jobs:
         working-directory: ios
         run: pod install --repo-update
 
+      - name: Patch fmt source for modern Apple Clang
+        working-directory: ios
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("Pods/fmt/include/fmt/base.h")
+          s = p.read_text()
+          s2 = s.replace("#  define FMT_USE_CONSTEVAL 1", "#  define FMT_USE_CONSTEVAL 0")
+          if s2 == s:
+            raise SystemExit("Expected FMT_USE_CONSTEVAL definition was not found")
+          p.write_text(s2)
+          PY
+
       - name: Verify generated fmt flags
         working-directory: ios
         run: |
