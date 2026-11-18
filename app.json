@@ -4,9 +4,21 @@
     "slug": "notes",
     "version": "1.0.0",
     "orientation": "portrait",
-    "owner": "brokenkeyboards-team",
     "plugins": [
-      "./plugins/withFirebaseModularHeaders"
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "static"
+          }
+        }
+      ],
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      "@react-native-firebase/firestore",
+      "@react-native-firebase/functions",
+      "@react-native-firebase/messaging",
+      "@react-native-firebase/storage"
     ],
     "ios": {
       "bundleIdentifier": "com.notes.private",
