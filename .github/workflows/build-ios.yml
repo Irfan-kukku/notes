@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-ios:
     name: Build Unsigned iOS IPA
-    runs-on: macos-latest
+    runs-on: macos-14
     env:
       CI: "1"
 
