@@ -5,51 +5,39 @@ module.exports = function withFirebaseModularHeaders(config) {
     let podfile = config.modResults.contents;
 
     if (!podfile.includes("use_modular_headers!")) {
-      podfile = podfile.replace(
-        /platform :ios.*\n/,
-        (match) => `${match}\nuse_modular_headers!\n`
-      );
+      podfile = podfile.replace(/platform :ios.*\n/, (match) => `${match}\nuse_modular_headers!\n`);
     }
 
-    if (!podfile.includes("fmt/include/fmt/base.h")) {
-      const fmtFix = `
-    fmt_base_h = File.join(installer.sandbox.root, 'fmt/include/fmt/base.h')
-    if File.exist?(fmt_base_h)
-      File.chmod(0644, fmt_base_h)
-      text = File.read(fmt_base_h)
-      patched = text.gsub(/#\\s*define\\s+FMT_USE_CONSTEVAL\\s+1/, '#  define FMT_USE_CONSTEVAL 0')
-      File.write(fmt_base_h, patched) if patched != text
-    end`;
+    const fixMarker = "Notes gRPC modulemap repair";
+    if (!podfile.includes(fixMarker)) {
+      const fix = `
+    # Notes gRPC modulemap repair
+    require "fileutils"
+
+    grpc_private_dir = File.join(installer.sandbox.root, 'Headers/Private/grpc')
+    grpc_private_map = File.join(grpc_private_dir, 'gRPC-Core.modulemap')
+    FileUtils.mkdir_p(grpc_private_dir)
+
+    grpc_candidates = [File.join(installer.sandbox.root, 'Target Support Files/gRPC-Core/gRPC-Core.modulemap')]
+
+    unless File.exist?(grpc_private_map)
+      source_map = grpc_candidates.find { |path| File.exist?(path) }
+      FileUtils.cp(source_map, grpc_private_map) if source_map
+    end
+
+    installer.pods_project.targets.each do |target|
+      next unless target.name == 'gRPC-C++'
+      target.build_configurations.each do |build_config|
+        settings = build_config.build_settings
+        settings['MODULEMAP_FILE'] = grpc_private_map
+      end
+    end
+`;
 
       if (podfile.includes("post_install do |installer|")) {
-        podfile = podfile.replace(
-          "post_install do |installer|",
-          `post_install do |installer|${fmtFix}`
-        );
+        podfile = podfile.replace("post_install do |installer|", `post_install do |installer|${fix}`);
       } else {
-        podfile += `\npost_install do |installer|${fmtFix}\nend\n`;
-      }
-    }
-
-    if (!podfile.includes("gRPC-Core.modulemap")) {
-      const grpcFix = `
-    require 'fileutils'
-    dst_dir = File.join(installer.sandbox.root, 'Headers/Private/grpc')
-    dst_map = File.join(dst_dir, 'gRPC-Core.modulemap')
-    unless File.exist?(dst_map)
-      FileUtils.mkdir_p(dst_dir)
-      candidates = Dir[File.join(installer.sandbox.root, '**', 'gRPC-Core.modulemap')]
-        .reject { |path| File.expand_path(path) == File.expand_path(dst_map) }
-      FileUtils.cp(candidates.first, dst_map) unless candidates.empty?
-    end`;
-
-      if (podfile.includes("post_install do |installer|")) {
-        podfile = podfile.replace(
-          "post_install do |installer|",
-          `post_install do |installer|${grpcFix}`
-        );
-      } else {
-        podfile += `\npost_install do |installer|${grpcFix}\nend\n`;
+        podfile += `\npost_install do |installer|${fix}\nend\n`;
       }
     }
 
