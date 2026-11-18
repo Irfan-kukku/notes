@@ -12,8 +12,9 @@
     },
     "preview": {
       "distribution": "internal",
+      "withoutCredentials": true,
       "android": { "buildType": "apk" },
-      "ios": { "simulator": false, "withoutCredentials": true }
+      "ios": { "simulator": false }
     },
     "production": {
       "distribution": "internal",
@@ -21,6 +22,7 @@
       "ios": { "simulator": false }
     },
     "ios-simulator": {
+      "withoutCredentials": true,
       "ios": { "simulator": true }
     },
     "android-apk": {
