@@ -1,4 +1,4 @@
-import * as functions from 'firebase-functions';
+import * as functions from 'firebase-functions/v1';
 import * as admin from 'firebase-admin';
 import { randomBytes } from 'crypto';
 
@@ -24,7 +24,7 @@ export const createPairing = functions.https.onCall(async (_data, context) => {
   if (config.exists) throw new functions.https.HttpsError('failed-precondition', 'This Folio Notes pair is already configured.');
 
   let code = '';
-  let pairingRef = db.collection('pairings').doc();
+  const pairingRef = db.collection('pairings').doc();
   for (let i = 0; i < 10; i++) {
     const candidate = makeCode();
     const existing = await db.collection('pairings').where('code', '==', candidate).limit(1).get();
@@ -33,7 +33,14 @@ export const createPairing = functions.https.onCall(async (_data, context) => {
   if (!code) throw new functions.https.HttpsError('resource-exhausted', 'Could not create a pairing code. Try again.');
 
   const roomId = `pair_${pairingRef.id}`;
-  await pairingRef.set({ hostUid: uid, code, roomId, status: 'waiting', createdAt: admin.firestore.FieldValue.serverTimestamp(), expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 10 * 60 * 1000) });
+  await pairingRef.set({
+    hostUid: uid,
+    code,
+    roomId,
+    status: 'waiting',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+  });
   return { pairingId: pairingRef.id, code, roomId, status: 'waiting' };
 });
 
@@ -76,22 +83,57 @@ export const getPairingStatus = functions.https.onCall(async (data, context) => 
   return { status: pairing.status, roomId: pairing.roomId, peerUid: pairing.peerUid ?? undefined };
 });
 
-export const onEncryptedMessageCreated = functions.firestore.document('conversations/{roomId}/messages/{messageId}').onCreate(async (snap, context) => {
-  const data = snap.data();
-  const room = (await db.doc(`conversations/${context.params.roomId}`).get()).data();
-  if (!room || !Array.isArray(room.participants)) return;
-  const recipientUid = room.participants.find((uid: string) => uid !== data.senderId);
-  if (!recipientUid) return;
-  const tokenDoc = await db.doc(`conversations/${context.params.roomId}/tokens/${recipientUid}`).get();
-  const fcmToken = tokenDoc.data()?.fcmToken;
-  if (!fcmToken) return;
-  await admin.messaging().send({ token: fcmToken, notification: { title: 'Folio', body: 'You have a new message' }, data: { type: 'COALESCED_MESSAGE', collapseKey: 'private_msg_single' }, android: { collapseKey: 'private_msg_single', priority: 'high', notification: { tag: 'private_msg_single', channelId: 'folio_silent_updates', onlyAlertOnce: true } }, apns: { headers: { 'apns-collapse-id': 'chat-message-collapse', 'apns-priority': '10' }, payload: { aps: { 'thread-id': 'folio-main-thread', 'mutable-content': 1, sound: 'default' } } } });
-});
+export const onEncryptedMessageCreated = functions.firestore
+  .document('conversations/{roomId}/messages/{messageId}')
+  .onCreate(async (snap, context) => {
+    const data = snap.data();
+    const room = (await db.doc(`conversations/${context.params.roomId}`).get()).data();
+    if (!room || !Array.isArray(room.participants)) return;
+    const recipientUid = room.participants.find((uid: string) => uid !== data.senderId);
+    if (!recipientUid) return;
+    const tokenDoc = await db.doc(`conversations/${context.params.roomId}/tokens/${recipientUid}`).get();
+    const fcmToken = tokenDoc.data()?.fcmToken;
+    if (!fcmToken) return;
+    await admin.messaging().send({
+      token: fcmToken,
+      notification: { title: 'Folio', body: 'You have a new message' },
+      data: { type: 'COALESCED_MESSAGE', collapseKey: 'private_msg_single' },
+      android: {
+        collapseKey: 'private_msg_single',
+        priority: 'high',
+        notification: { tag: 'private_msg_single', channelId: 'folio_silent_updates' },
+      },
+      apns: {
+        headers: { 'apns-collapse-id': 'chat-message-collapse', 'apns-priority': '10' },
+        payload: { aps: { 'thread-id': 'folio-main-thread', 'mutable-content': 1, sound: 'default' } },
+      },
+    });
+  });
 
-export const onPresenceTypingUpdated = functions.firestore.document('conversations/{roomId}/presence/{userId}').onUpdate(async (change, context) => {
-  const before = change.before.data(); const after = change.after.data(); if (before.pose === after.pose) return;
-  const room = (await db.doc(`conversations/${context.params.roomId}`).get()).data(); if (!room) return;
-  const recipientUid = room.participants.find((uid: string) => uid !== context.params.userId); if (!recipientUid) return;
-  const tokenDoc = await db.doc(`conversations/${context.params.roomId}/tokens/${recipientUid}`).get(); const fcmToken = tokenDoc.data()?.fcmToken; if (!fcmToken) return;
-  await admin.messaging().send({ token: fcmToken, data: { type: 'TYPING_STATE_CHANGE', isTyping: after.pose === 'typing' ? '1' : '0', timestamp: String(Date.now()) }, android: { collapseKey: 'typing_indicator', priority: 'high' }, apns: { headers: { 'apns-collapse-id': 'typing-indicator', 'apns-push-type': 'background', 'apns-priority': '5' }, payload: { aps: { 'content-available': 1 } } } });
-});
+export const onPresenceTypingUpdated = functions.firestore
+  .document('conversations/{roomId}/presence/{userId}')
+  .onUpdate(async (change, context) => {
+    const before = change.before.data();
+    const after = change.after.data();
+    if (before.pose === after.pose) return;
+    const room = (await db.doc(`conversations/${context.params.roomId}`).get()).data();
+    if (!room) return;
+    const recipientUid = room.participants.find((uid: string) => uid !== context.params.userId);
+    if (!recipientUid) return;
+    const tokenDoc = await db.doc(`conversations/${context.params.roomId}/tokens/${recipientUid}`).get();
+    const fcmToken = tokenDoc.data()?.fcmToken;
+    if (!fcmToken) return;
+    await admin.messaging().send({
+      token: fcmToken,
+      data: {
+        type: 'TYPING_STATE_CHANGE',
+        isTyping: after.pose === 'typing' ? '1' : '0',
+        timestamp: String(Date.now()),
+      },
+      android: { collapseKey: 'typing_indicator', priority: 'high' },
+      apns: {
+        headers: { 'apns-collapse-id': 'typing-indicator', 'apns-push-type': 'background', 'apns-priority': '5' },
+        payload: { aps: { 'content-available': 1 } },
+      },
+    });
+  });

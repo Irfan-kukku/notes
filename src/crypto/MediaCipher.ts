@@ -52,7 +52,7 @@ export class MediaCipher {
 
     if (
       computedHmac.length !== expectedHmac.length ||
-     !constantTimeEqual(computedHmac, expectedHmac)
+      !constantTimeEqual(computedHmac, expectedHmac)
     ) {
       throw new Error('Encrypted attachment failed HMAC verification');
     }
