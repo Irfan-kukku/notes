@@ -1,33 +1,46 @@
 const { withPodfile } = require('@expo/config-plugins');
 
 /**
- * Configures generated ios/Podfile for current Apple Clang + Firebase static frameworks:
- * - Disables fmt's consteval path, which fails under the GitHub macOS/Xcode toolchain.
- * - Enables non-modular includes for Firebase/RN static-framework Pods.
- * - Keeps the minimum iOS deployment target at 15.1.
+ * iOS build compatibility fixes for Expo SDK 52 / RN 0.76 on newer Apple Clang.
+ * The fmt pod bundled by React Native can select its consteval implementation
+ * on newer Xcode toolchains even when the RN-era fmt version cannot compile it.
  */
 module.exports = function withXcode16Fixes(config) {
   return withPodfile(config, (config) => {
     let contents = config.modResults.contents;
 
     const patchBlock = `
-    # Apple Clang + RNFB static framework fixes
+    # Notes: React Native 0.76 fmt compatibility with modern Apple Clang
     installer.pods_project.targets.each do |target|
       target.build_configurations.each do |build_config|
         build_config.build_settings['CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES'] = 'YES'
 
         if target.name == 'fmt'
-          defs = build_config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] || ['$(inherited)']
-          defs = [defs] if defs.is_a?(String)
-          defs << 'FMT_USE_CONSTEVAL=0' unless defs.include?('FMT_USE_CONSTEVAL=0')
-          defs << 'FMT_USE_CONSTEXPR=0' unless defs.include?('FMT_USE_CONSTEXPR=0')
-          build_config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = defs
+          inherited_defs = build_config.build_settings['GCC_PREPROCESSOR_DEFINITIONS']
+          inherited_defs = ['$(inherited)'] if inherited_defs.nil?
+          inherited_defs = [inherited_defs] if inherited_defs.is_a?(String)
+          inherited_defs = inherited_defs.map(&:to_s)
+          inherited_defs << 'FMT_USE_CONSTEVAL=0' unless inherited_defs.include?('FMT_USE_CONSTEVAL=0')
+          inherited_defs << 'FMT_USE_CONSTEXPR=0' unless inherited_defs.include?('FMT_USE_CONSTEXPR=0')
+          build_config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = inherited_defs
 
-          cxx = build_config.build_settings['OTHER_CPLUSPLUSFLAGS'] || ['$(inherited)']
-          cxx = [cxx] if cxx.is_a?(String)
-          cxx << '-DFMT_USE_CONSTEVAL=0' unless cxx.include?('-DFMT_USE_CONSTEVAL=0')
-          cxx << '-DFMT_USE_CONSTEXPR=0' unless cxx.include?('-DFMT_USE_CONSTEXPR=0')
-          build_config.build_settings['OTHER_CPLUSPLUSFLAGS'] = cxx
+          inherited_cxx = build_config.build_settings['OTHER_CPLUSPLUSFLAGS']
+          inherited_cxx = ['$(inherited)'] if inherited_cxx.nil?
+          inherited_cxx = [inherited_cxx] if inherited_cxx.is_a?(String)
+          inherited_cxx = [inherited_cxx] if inherited_cxx.is_a?(String)
+          inherited_cxx = inherited_cxx.map(&:to_s)
+          inherited_cxx << '-DFMT_USE_CONSTEVAL=0' unless inherited_cxx.include?('-DFMT_USE_CONSTEVAL=0')
+          inherited_cxx << '-DFMT_USE_CONSTEXPR=0' unless inherited_cxx.include?('-DFMT_USE_CONSTEXPR=0')
+          build_config.build_settings['OTHER_CPLUSPLUSFLAGS'] = inherited_cxx
+
+          inherited_other = build_config.build_settings['OTHER_CFLAGS']
+          inherited_other = ['$(inherited)'] if inherited_other.nil?
+          inherited_other = [inherited_other] if inherited_other.is_a?(String)
+          inherited_other = [inherited_other] if inherited_other.is_a?(String)
+          inherited_other = inherited_other.map(&:to_s)
+          inherited_other << '-DFMT_USE_CONSTEVAL=0' unless inherited_other.include?('-DFMT_USE_CONSTEVAL=0')
+          inherited_other << '-DFMT_USE_CONSTEXPR=0' unless inherited_other.include?('-DFMT_USE_CONSTEXPR=0')
+          build_config.build_settings['OTHER_CFLAGS'] = inherited_other
         end
 
         current_target = build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
@@ -38,14 +51,14 @@ module.exports = function withXcode16Fixes(config) {
     end
 `;
 
-    if (!contents.includes('FMT_USE_CONSTEXPR=0')) {
+    if (!contents.includes('Notes: React Native 0.76 fmt compatibility')) {
       contents = contents.replace(
         /post_install do \|installer\|/,
         `post_install do |installer|\n${patchBlock}`
       );
-      config.modResults.contents = contents;
     }
 
+    config.modResults.contents = contents;
     return config;
   });
 };
