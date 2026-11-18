@@ -31,7 +31,10 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Expo prebuild (iOS)
-        run: npx expo prebuild --platform ios --non-interactive
+        run: |
+          npx expo prebuild --platform ios --non-interactive
+          grep -n "Notes: React Native 0.76 fmt compatibility" ios/Podfile || true
+          grep -n "contents.gsub" plugins/withXcode16Fixes.js && exit 1 || true
 
       - name: Install CocoaPods
         working-directory: ios
@@ -60,7 +63,17 @@ jobs:
         run: |
           WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" -print -quit)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          xcodebuild             -workspace "$WORKSPACE"             -scheme "$SCHEME"             -configuration Release             -sdk iphoneos             -destination 'generic/platform=iOS'             -derivedDataPath ios/build             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO             build
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
 
       - name: Package unsigned IPA
         run: |
