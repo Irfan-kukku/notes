@@ -5,12 +5,16 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  build:
+  build-ios:
     name: Build Unsigned iOS IPA
     runs-on: macos-latest
     env:
       CI: "1"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,7 +22,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: "20"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
@@ -27,26 +32,38 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Expo prebuild (iOS)
-        run: npx expo prebuild --platform ios
+        run: npx expo prebuild --platform ios --non-interactive
 
       - name: Install CocoaPods
         working-directory: ios
-        run: pod install
+        run: pod install --repo-update
 
-      - name: Build unsigned IPA
+      - name: Verify generated fmt flags
         working-directory: ios
         run: |
-          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          grep -R "FMT_USE_CONSTEVAL" "Pods/Target Support Files/fmt" || true
+          grep -R "FMT_USE_CONSTEXPR" "Pods/Target Support Files/fmt" || true
+
+      - name: Build unsigned iOS app
+        run: |
+          WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" -print -quit)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          xcodebuild             -workspace "$WORKSPACE"             -scheme "$SCHEME"             -configuration Release             -sdk iphoneos             -archivePath build/Notes.xcarchive             archive             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO
-          mkdir -p build/Payload
-          cp -r build/Notes.xcarchive/Products/Applications/*.app build/Payload/
-          cd build && zip -r Notes.ipa Payload
+          xcodebuild             -workspace "$WORKSPACE"             -scheme "$SCHEME"             -configuration Release             -sdk iphoneos             -destination 'generic/platform=iOS'             -derivedDataPath ios/build             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO             build
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -print -quit)
+          test -n "$APP_PATH"
+          rm -rf ios/build/Payload
+          mkdir -p ios/build/Payload
+          cp -R "$APP_PATH" ios/build/Payload/
+          cd ios/build
+          zip -qry Notes-unsigned.ipa Payload
 
       - name: Upload Notes.ipa
         uses: actions/upload-artifact@v4
         with:
           name: Notes-iOS-IPA
-          path: ios/build/Notes.ipa
-
-# iOS IPA retrigger after fmt compatibility fix
+          path: ios/build/Notes-unsigned.ipa
+          if-no-files-found: error
