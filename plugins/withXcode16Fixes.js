@@ -50,7 +50,7 @@ module.exports = function withXcode16Fixes(config) {
       ""
     ].join("\n");
 
-    unless contents.include?('Notes: React Native 0.76 fmt compatibility')
+    unless contents.includes('Notes: React Native 0.76 fmt compatibility')
       contents = contents.gsub(
         /post_install do \|installer\|/,
         'post_install do |installer|' + "\n" + patchBlock
