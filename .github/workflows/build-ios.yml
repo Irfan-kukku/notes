@@ -48,3 +48,5 @@ jobs:
         with:
           name: Notes-iOS-IPA
           path: ios/build/Notes.ipa
+
+# iOS IPA retrigger after fmt compatibility fix
