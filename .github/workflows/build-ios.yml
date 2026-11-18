@@ -51,6 +51,8 @@ jobs:
           s2 = s.replace("#  define FMT_USE_CONSTEVAL 1", "#  define FMT_USE_CONSTEVAL 0")
           if s2 == s:
             raise SystemExit("Expected FMT_USE_CONSTEVAL definition was not found")
+          import os
+          os.chmod(p, 0o644)
           p.write_text(s2)
           PY
 
