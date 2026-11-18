@@ -20,7 +20,7 @@
       }
     },
     "android": {
-      "package": "com.notes.private",
+      "package": "com.notes.privateapp",
       "googleServicesFile": "./config/firebase/android/google-services.json",
       "permissions": [
         "android.permission.CAMERA",
