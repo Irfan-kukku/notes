@@ -13,7 +13,8 @@
           }
         }
       ],
-      "@react-native-firebase/app"
+      "@react-native-firebase/app",
+      "./plugins/withXcode16Fixes"
     ],
     "ios": {
       "bundleIdentifier": "com.notes.private",
