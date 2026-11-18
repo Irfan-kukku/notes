@@ -16,6 +16,7 @@ module.exports = function withXcode16Fixes(config) {
       "        build_config.build_settings['CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES'] = 'YES'",
       "",
       "        if target.name == 'fmt'",
+      "          build_config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17'",
       "          inherited_defs = build_config.build_settings['GCC_PREPROCESSOR_DEFINITIONS']",
       "          inherited_defs = ['$(inherited)'] if inherited_defs.nil?",
       "          inherited_defs = [inherited_defs] if inherited_defs.is_a?(String)",
