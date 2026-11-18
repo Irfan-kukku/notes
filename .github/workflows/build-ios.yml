@@ -62,9 +62,12 @@ jobs:
               raise SystemExit("No fmt compatibility definitions were patched")
           print(f"Patched {changed} fmt header(s)")
           PY
-          for f in Pods/Target\\ Support\\ Files/fmt/*.xcconfig; do
-            echo 'CLANG_CXX_LANGUAGE_STANDARD = c++17' >> "$f"
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          for p in Path("Pods/Target Support Files/fmt").glob("*.xcconfig"):
+              with p.open("a") as fh:
+                  fh.write("\\nCLANG_CXX_LANGUAGE_STANDARD = c++17\\n")
+          PY
 
       - name: Verify generated fmt flags
         working-directory: ios
