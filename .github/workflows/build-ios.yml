@@ -43,6 +43,7 @@ jobs:
       - name: Patch fmt source for modern Apple Clang
         working-directory: ios
         run: |
+          chmod u+w Pods/fmt/include/fmt/base.h
           python3 - <<'PY'
           from pathlib import Path
           p = Path("Pods/fmt/include/fmt/base.h")
