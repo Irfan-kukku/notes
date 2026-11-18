@@ -4,6 +4,7 @@
     "slug": "notes",
     "version": "1.0.0",
     "orientation": "portrait",
+    "newArchEnabled": false,
     "plugins": [
       [
         "expo-build-properties",
