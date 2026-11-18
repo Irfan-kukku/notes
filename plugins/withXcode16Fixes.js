@@ -27,7 +27,6 @@ module.exports = function withXcode16Fixes(config) {
           inherited_cxx = build_config.build_settings['OTHER_CPLUSPLUSFLAGS']
           inherited_cxx = ['$(inherited)'] if inherited_cxx.nil?
           inherited_cxx = [inherited_cxx] if inherited_cxx.is_a?(String)
-          inherited_cxx = [inherited_cxx] if inherited_cxx.is_a?(String)
           inherited_cxx = inherited_cxx.map(&:to_s)
           inherited_cxx << '-DFMT_USE_CONSTEVAL=0' unless inherited_cxx.include?('-DFMT_USE_CONSTEVAL=0')
           inherited_cxx << '-DFMT_USE_CONSTEXPR=0' unless inherited_cxx.include?('-DFMT_USE_CONSTEXPR=0')
@@ -35,7 +34,6 @@ module.exports = function withXcode16Fixes(config) {
 
           inherited_other = build_config.build_settings['OTHER_CFLAGS']
           inherited_other = ['$(inherited)'] if inherited_other.nil?
-          inherited_other = [inherited_other] if inherited_other.is_a?(String)
           inherited_other = [inherited_other] if inherited_other.is_a?(String)
           inherited_other = inherited_other.map(&:to_s)
           inherited_other << '-DFMT_USE_CONSTEVAL=0' unless inherited_other.include?('-DFMT_USE_CONSTEVAL=0')
@@ -51,12 +49,12 @@ module.exports = function withXcode16Fixes(config) {
     end
 `;
 
-    if (!contents.includes('Notes: React Native 0.76 fmt compatibility')) {
-      contents = contents.replace(
+    unless contents.include?('Notes: React Native 0.76 fmt compatibility')
+      contents = contents.gsub(
         /post_install do \|installer\|/,
         `post_install do |installer|\n${patchBlock}`
       );
-    }
+    end
 
     config.modResults.contents = contents;
     return config;
