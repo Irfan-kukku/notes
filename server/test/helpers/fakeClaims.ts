@@ -14,6 +14,11 @@ export class FakeClaimsAdapter implements ClaimsAdapter {
     this.claims.set(uid, { ...value });
   }
 
+  /** Read-only snapshot for assertions; mutating the result cannot mutate the adapter. */
+  inspect(uid: string): Readonly<Record<string, unknown>> {
+    return Object.freeze({ ...(this.claims.get(uid) ?? {}) });
+  }
+
   async read(uid: string): Promise<Record<string, unknown>> {
     return { ...(this.claims.get(uid) ?? {}) };
   }
