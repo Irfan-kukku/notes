@@ -24,8 +24,8 @@ export class MessageCache {
     this.storage = new MMKV({ id: 'folio-message-history-store' });
     const roomSuffix = Buffer.from(`::${roomId}`, 'utf8');
     this.aesKey = QuickCrypto.createHash('sha256')
-      .update(vaultMasterKey as unknown as ArrayBuffer)
-      .update(roomSuffix as unknown as ArrayBuffer)
+      .update(vaultMasterKey.toString('hex'), 'hex')
+      .update(roomSuffix.toString('hex'), 'hex')
       .digest() as unknown as Buffer;
     this.cacheKey = `history_${roomId}`;
   }
