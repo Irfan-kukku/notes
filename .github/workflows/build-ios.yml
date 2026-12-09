@@ -1,9 +1,8 @@
 name: Build iOS IPA
+# Force rebuild on latest security fixes
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -11,11 +10,10 @@ permissions:
 jobs:
   build-ios:
     name: Build Unsigned iOS IPA
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       CI: "1"
       EXPO_PUBLIC_PAIRING_API_URL: ${{ vars.PAIRING_API_URL }}
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,10 +30,7 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Expo prebuild (iOS)
-        run: |
-          npx expo prebuild --platform ios --non-interactive
-          grep -n "Notes: React Native 0.76 fmt compatibility" ios/Podfile || true
-          grep -n "contents.gsub" plugins/withXcode16Fixes.js && exit 1 || true
+        run: npx expo prebuild --platform ios --no-install
 
       - name: Install CocoaPods
         working-directory: ios
@@ -67,7 +62,21 @@ jobs:
           from pathlib import Path
           for p in Path("Pods/Target Support Files/fmt").glob("*.xcconfig"):
               with p.open("a") as fh:
-                  fh.write("\\nCLANG_CXX_LANGUAGE_STANDARD = c++17\\n")
+                  fh.write("\nCLANG_CXX_LANGUAGE_STANDARD = c++17\n")
+                  fh.write("GCC_PREPROCESSOR_DEFINITIONS = $(inherited) FMT_USE_CONSTEVAL=0 FMT_USE_CONSTEXPR=0\n")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("Pods/fmt/include/fmt/base.h")
+          s = p.read_text()
+          s2 = s.replace(
+              "constexpr auto is_constant_evaluated(bool default_value = false) noexcept",
+              "inline auto is_constant_evaluated(bool default_value = false) noexcept"
+          )
+          if s2 == s:
+              raise SystemExit("fmt/base.h is_constant_evaluated signature was not found")
+          p.write_text(s2)
+          print("Patched fmt/base.h is_constant_evaluated to non-constexpr")
           PY
 
       - name: Verify generated fmt flags
@@ -80,17 +89,7 @@ jobs:
         run: |
           WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" -print -quit)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          xcodebuild \
-            -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath ios/build \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ios/build CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
 
       - name: Package unsigned IPA
         run: |

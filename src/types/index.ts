@@ -25,6 +25,15 @@ export type MessageKind =
 
 export type SnapLifecycleState = 'unopened' | 'opened' | 'expired';
 
+export type SnapEventType = 'opened' | 'replayed' | 'saved' | 'screenshot';
+
+export interface SnapEvent {
+  id: string;
+  type: SnapEventType;
+  actorId: string;
+  createdAt: number;
+}
+
 export type ReactionIconId = 'heart' | 'flame' | 'spark' | 'check' | 'laugh' | 'orbit';
 
 export interface QuotedReplyMetadata {
@@ -63,6 +72,7 @@ export interface ChatMessage {
   createdAt: number;
   deliveryStatus: DeliveryStatus;
   snapState?: SnapLifecycleState;
+  snapEvents?: SnapEvent[];
   content: DecryptedMessageContent;
   reactions: Record<string, ReactionIconId>;
 }

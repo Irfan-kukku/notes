@@ -16,6 +16,7 @@ interface MessageBubbleProps {
   isOutgoing: boolean;
   onLongPress: (message: ChatMessage) => void;
   onOpenSnap: (message: ChatMessage) => void;
+  canOpenSnap: boolean;
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
@@ -23,6 +24,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   isOutgoing,
   onLongPress,
   onOpenSnap,
+  canOpenSnap,
 }) => {
   const [isPlayingVoice, setIsPlayingVoice] = useState(false);
   const entrance = useSharedValue(0);
@@ -46,6 +48,33 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   });
 
   const reactionEntries = Object.values(reactions || {});
+  const snapEvents = message.snapEvents ?? [];
+  const hasOpened = snapEvents.some((event) => event.type === 'opened');
+  const hasScreenshot = snapEvents.some((event) => event.type === 'screenshot');
+  const hasSaved = snapEvents.some((event) => event.type === 'saved');
+  const hasReplayed = snapEvents.some((event) => event.type === 'replayed');
+  const isSnapOpened = snapState === 'opened' || hasOpened;
+  const isSnapExpired = snapState === 'expired';
+
+  const snapStatus = isSnapExpired
+    ? 'Expired · Media removed'
+    : isOutgoing
+    ? hasScreenshot
+      ? 'Screenshot taken'
+      : hasSaved
+      ? 'Saved to Personal Vault'
+      : hasReplayed
+      ? 'Replayed'
+      : hasOpened || snapState === 'opened'
+      ? 'Opened'
+      : 'Encrypted disappearing Snap'
+    : isSnapOpened
+    ? hasReplayed
+      ? 'Replayed · Disappeared'
+      : canOpenSnap
+      ? 'Opened · Tap to replay once'
+      : 'Opened · Disappeared'
+    : 'Tap to open';
 
   return (
     <View
@@ -76,37 +105,35 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
         {content.kind === 'snap' && (
           <Pressable
-            disabled={snapState === 'opened'}
+            disabled={!canOpenSnap}
             onPress={() => onOpenSnap(message)}
             style={styles.snapCard}
           >
             <View
               style={[
                 styles.snapIconBadge,
-                snapState === 'opened' && styles.snapIconBadgeOpened,
+                isSnapOpened && styles.snapIconBadgeOpened,
               ]}
             >
               <SnapFlameIcon
                 size={18}
-                color={snapState === 'opened' ? Palette.textMuted : Palette.snapCoral}
-                filled={snapState !== 'opened'}
+                color={isSnapOpened || isSnapExpired
+                  ? Palette.textMuted
+                  : content.media?.snapMediaType === 'video' ? Palette.accentViolet : Palette.snapCoral}
+                filled={!isSnapOpened && !isSnapExpired}
               />
             </View>
             <View style={styles.snapTextCol}>
               <Text style={styles.snapTitleText}>
-                {snapState === 'opened'
+                {isSnapExpired
+                  ? 'Expired'
+                  : isSnapOpened
                   ? 'Opened'
                   : isOutgoing
                   ? 'Sent a Snap'
                   : 'New Snap'}
               </Text>
-              <Text style={styles.snapSubtitleText}>
-                {snapState === 'opened'
-                  ? 'Disappeared from chat'
-                  : isOutgoing
-                  ? 'Encrypted disappearing media'
-                  : 'Tap to open'}
-              </Text>
+              <Text style={styles.snapSubtitleText}>{snapStatus}</Text>
             </View>
           </Pressable>
         )}

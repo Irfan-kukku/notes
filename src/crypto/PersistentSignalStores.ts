@@ -1,4 +1,4 @@
-import * as Keychain from 'react-native-keychain';
+import { SafeKeychain } from '../security/SafeKeychain';
 import {
   StorageType,
   Direction,
@@ -15,20 +15,16 @@ const DEVICE_STATE_VERSION = 'v2';
 export { PREKEY_POOL_START, PREKEY_POOL_SIZE, DEVICE_STATE_VERSION };
 
 async function read(service: string): Promise<string | null> {
-  const result = await Keychain.getGenericPassword({ service });
+  const result = await SafeKeychain.getGenericPassword({ service });
   return result && typeof result.password === 'string' ? result.password : null;
 }
 
 async function write(service: string, value: string): Promise<void> {
-  await Keychain.setGenericPassword('folio-signal', value, {
-    service,
-    accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    securityLevel: Keychain.SECURITY_LEVEL.SECURE_HARDWARE,
-  });
+  await SafeKeychain.setGenericPassword('folio-signal', value, { service });
 }
 
 async function remove(service: string): Promise<void> {
-  await Keychain.resetGenericPassword({ service });
+  await SafeKeychain.resetGenericPassword(service);
 }
 
 function encodeArrayBuffer(buf: ArrayBuffer): string {

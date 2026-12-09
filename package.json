@@ -20,7 +20,6 @@
     "@react-native-firebase/firestore": "^21.6.1",
     "@react-native-firebase/functions": "^21.6.1",
     "@react-native-firebase/messaging": "^21.6.1",
-    "@react-native-firebase/storage": "^21.6.1",
     "@shopify/react-native-skia": "1.5.0",
     "expo": "~52.0.49",
     "react": "18.3.1",
@@ -40,7 +39,13 @@
     "react-native-safe-area-context": "4.12.0",
     "react-native-svg": "15.8.0",
     "react-native-vision-camera": "^4.6.3",
-    "expo-build-properties": "~0.13.2"
+    "expo-build-properties": "~0.13.2",
+    "expo-screen-capture": "~7.0.1",
+    "expo-camera": "~16.0.18",
+    "expo-video": "~2.0.6",
+    "@craftzdog/react-native-buffer": "^6.0.5",
+    "expo-secure-store": "~14.0.1",
+    "expo-crypto": "~14.0.2"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

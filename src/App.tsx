@@ -1,9 +1,6 @@
-import './polyfills/TextDecoder';
-import 'react-native-get-random-values';
-import { install } from 'react-native-quick-crypto';
-install();
+import './polyfills';
 import React, { useState, useCallback } from 'react';
-import { StatusBar } from 'react-native';
+import { StatusBar, Alert } from 'react-native';
 import { AppStateShield } from './security/AppStateShield';
 import { NotesDecoyScreen } from './screens/NotesDecoyScreen';
 import { MessengerScreen } from './screens/MessengerScreen';
@@ -29,6 +26,11 @@ export default function App() {
     setRoute('notes_decoy');
   }, []);
 
+  const handlePaired = useCallback((id: string) => {
+    setRoomId(id);
+    setRoute('messenger_chat');
+  }, []);
+
   const handleBiometricUnlock = async (unsealedKey: Buffer) => {
     setVaultMasterKey(unsealedKey);
     try {
@@ -36,8 +38,21 @@ export default function App() {
       const pair = await FirebaseClient.getPrivatePairConfig();
       setRoomId(pair.roomId);
       setRoute('messenger_chat');
-    } catch {
-      setRoute('pairing');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'This device is not one of the two authorized devices.';
+      if (message === 'Private pair is not configured.') {
+        // A fresh authorized install must be able to complete the two-device pairing flow.
+        // Keep the biometric-unsealed vault key in memory while the pairing screen is open.
+        setRoute('pairing');
+        return;
+      }
+
+      unsealedKey.fill(0);
+      setVaultMasterKey(null);
+      setRoute('notes_decoy');
+      setTimeout(() => {
+        Alert.alert('Device not authorized', message);
+      }, 600);
     }
   };
 
@@ -54,7 +69,7 @@ export default function App() {
           onSecretBiometricUnlockSuccess={handleBiometricUnlock}
         />
       ) : route === 'pairing' ? (
-        <PairingScreen onPaired={(id) => { setRoomId(id); setRoute('messenger_chat'); }} />
+        <PairingScreen onPaired={handlePaired} />
       ) : route === 'messenger_vault' ? (
         <MediaVaultScreen
           vaultMasterKey={vaultMasterKey}

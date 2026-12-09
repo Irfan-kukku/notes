@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import RNFS from 'react-native-fs';
 import {
+  AppState,
   StyleSheet,
   View,
   Text,
@@ -26,12 +28,13 @@ import { GlassComposer } from '../components/chat/GlassComposer';
 import { MessageBubble } from '../components/chat/MessageBubble';
 import { MessageContextSheet } from '../components/chat/MessageContextSheet';
 import { SnapViewerModal } from '../components/chat/SnapViewerModal';
-import { CameraFilterModal } from '../components/camera/CameraFilterModal';
+import { CameraFilterModal, SnapCaptureKind } from '../components/camera/CameraFilterModal';
 import { VaultStorage } from '../security/VaultStorage';
 import { Palette, Radius, Spacing } from '../theme/tokens';
 import { MessagingService } from '../services/MessagingService';
 import { FirebaseClient } from '../services/FirebaseClient';
 import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
+import * as ScreenCapture from 'expo-screen-capture';
 
 interface MessengerScreenProps {
   roomId: string;
@@ -59,6 +62,14 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     useState<ChatMessage | null>(null);
   const [activeSnapMessage, setActiveSnapMessage] =
     useState<ChatMessage | null>(null);
+  const [activeSnapMediaUri, setActiveSnapMediaUri] = useState<string | null>(null);
+  const [snapLocalUris, setSnapLocalUris] = useState<Record<string, string>>({});
+  const [replayEligibleSnaps, setReplayEligibleSnaps] = useState<string[]>([]);
+  const snapEventSubscriptions = useRef(new Map<string, () => void>());
+  const openingSnapIds = useRef(new Set<string>());
+  const snapLocalUrisRef = useRef<Record<string, string>>({});
+  const replayEligibleSnapsRef = useRef<string[]>([]);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const [cameraModalVisible, setCameraModalVisible] = useState(false);
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
 
@@ -70,11 +81,20 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         if (!roomId) throw new Error('Private pairing is not ready.');
         if (!FirebaseClient.currentUserId) throw new Error('Folio Notes is not signed in on this device.');
         await messaging.preparePrivatePairSession();
+        void messaging.cleanupExpiredSnapAttachments().catch((error) =>
+          console.warn('Could not clean expired Snap uploads', error)
+        );
         if (cancelled) return;
         setConnectionState('connected');
         setConnectionError(null);
         const unsubscribeMessages = messaging.subscribeToEncryptedMessages(
-          (message) => setMessages((prev) => prev.some((m) => m.id === message.id) ? prev : [message, ...prev]),
+          (message) => setMessages((prev) => {
+            const existing = prev.find((item) => item.id === message.id);
+            if (!existing) return [message, ...prev];
+            return prev.map((item) => item.id === message.id
+              ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
+              : item);
+          }),
           (error) => { setConnectionState('error'); setConnectionError(error.message); }
         );
         const unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
@@ -98,35 +118,266 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     return () => { cancelled = true; unsubscribe?.(); };
   }, [messaging, roomId]);
 
-  const sendEncryptedContent = async (content: ChatMessage['content']) => {
+  // Subscribe to immutable server-side receipts for every Snap in the visible chat.
+  useEffect(() => {
+    for (const message of messages) {
+      if (message.content.kind !== 'snap' || snapEventSubscriptions.current.has(message.id)) continue;
+      const unsubscribe = messaging.subscribeToSnapEvents(
+        message.id,
+        (events) => {
+          setMessages((prev) => prev.map((item) =>
+            item.id === message.id ? { ...item, snapEvents: events } : item
+          ));
+        },
+        (error) => setConnectionError(error.message)
+      );
+      snapEventSubscriptions.current.set(message.id, unsubscribe);
+    }
+  }, [messages, messaging]);
+
+  useEffect(() => () => {
+    snapEventSubscriptions.current.forEach((unsubscribe) => unsubscribe());
+    snapEventSubscriptions.current.clear();
+  }, [messaging]);
+
+  useEffect(() => { snapLocalUrisRef.current = snapLocalUris; }, [snapLocalUris]);
+  useEffect(() => { replayEligibleSnapsRef.current = replayEligibleSnaps; }, [replayEligibleSnaps]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
+
+  // Remove decrypted cache files when leaving the messenger. Unused replay
+  // rights end with this session, so their cloud ciphertext can be deleted too.
+  useEffect(() => () => {
+    Object.values(snapLocalUrisRef.current).forEach((uri) => {
+      const path = uri.replace(/^file:\/\//, '');
+      void RNFS.unlink(path).catch(() => undefined);
+    });
+    const pendingReplayIds = new Set(replayEligibleSnapsRef.current);
+    messagesRef.current
+      .filter((message) => pendingReplayIds.has(message.id) && message.content.media?.storagePath)
+      .forEach((message) => {
+        void messaging.deleteSnapAttachment(message.content.media!.storagePath).catch(() => undefined);
+      });
+  }, [messaging]);
+
+  const discardSnapMedia = (message: ChatMessage) => {
+    setReplayEligibleSnaps((prev) => prev.filter((id) => id !== message.id));
+    const cachedUri = snapLocalUrisRef.current[message.id];
+    if (cachedUri) {
+      void RNFS.unlink(cachedUri.replace(/^file:\/\//, '')).catch(() => undefined);
+      setSnapLocalUris((prev) => {
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+    }
+    if (message.content.media?.storagePath) {
+      void messaging.deleteSnapAttachment(message.content.media.storagePath).catch((error) =>
+        console.warn('Could not delete consumed Snap upload', error)
+      );
+    }
+  };
+
+  const handleCloseSnapViewer = (message: ChatMessage) => {
+    setMessages((prev) => prev.map((item) =>
+      item.id === message.id ? { ...item, snapState: 'opened' } : item
+    ));
+    setActiveSnapMessage(null);
+    setActiveSnapMediaUri(null);
+
+    const hasReplayReceipt = message.snapEvents?.some((event) => event.type === 'replayed');
+    const stillHasReplay = replayEligibleSnapsRef.current.includes(message.id) && !hasReplayReceipt;
+    if (!stillHasReplay) discardSnapMedia(message);
+  };
+
+  // Leaving the app forfeits any unused replay opportunity and clears the
+  // decrypted cache. A Snap must not reappear after returning from background.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') return;
+      setCameraModalVisible(false);
+      setActiveSnapMessage(null);
+      setActiveSnapMediaUri(null);
+
+      const discardIds = new Set(replayEligibleSnapsRef.current);
+      if (activeSnapMessage) discardIds.add(activeSnapMessage.id);
+      for (const message of messagesRef.current) {
+        if (discardIds.has(message.id)) discardSnapMedia(message);
+      }
+      setReplayEligibleSnaps([]);
+    });
+    return () => subscription.remove();
+  }, [messaging, activeSnapMessage]);
+
+  // Screenshot notifications are recorded only while a Snap is open.
+  useEffect(() => {
+    if (!activeSnapMessage) return;
+    // Android's screenshot callback is permission-free on Android 14+.
+    // We deliberately avoid requesting broad photo-library permissions on older Android versions.
+    if (Platform.OS === 'android' && Number(Platform.Version) < 34) return;
+
+    let subscription: { remove: () => void } | undefined;
+    try {
+      subscription = ScreenCapture.addScreenshotListener(() => {
+        void messaging.recordSnapEvent(activeSnapMessage.id, 'screenshot')
+          .catch((error) => console.warn('Could not record Snap screenshot receipt', error));
+      });
+    } catch (error) {
+      console.warn('Snap screenshot detection is unavailable on this device', error);
+    }
+    return () => subscription?.remove();
+  }, [activeSnapMessage?.id, messaging]);
+
+  const sendEncryptedContent = async (content: ChatMessage['content']): Promise<string> => {
     try {
       const recipientId = await FirebaseClient.getPeerUid();
       const id = await messaging.sendEncryptedPayload(recipientId, content);
       setMessages((prev) => [{ id, senderId: localUid ?? '', recipientId, createdAt: content.sentAtClientTimestamp, deliveryStatus: 'sent', snapState: content.kind === 'snap' ? 'unopened' : undefined, content, reactions: {} }, ...prev]);
+      return id;
     } catch (error) {
       setConnectionState('error');
       setConnectionError(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  };
+
+  const handleOpenSnap = async (message: ChatMessage) => {
+    if (
+      !localUid ||
+      message.senderId === localUid ||
+      message.recipientId !== localUid ||
+      openingSnapIds.current.has(message.id)
+    ) return;
+
+    openingSnapIds.current.add(message.id);
+    try {
+      let mediaUri = snapLocalUrisRef.current[message.id];
+      if (!mediaUri) {
+        if (!message.content.media) throw new Error('This Snap has no encrypted media attached.');
+        mediaUri = await messaging.downloadAndDecryptSnapAttachment(message.id, message.content.media);
+        setSnapLocalUris((prev) => ({ ...prev, [message.id]: mediaUri! }));
+      }
+
+      if (message.snapState === 'unopened') {
+        const opened = await messaging.openSnap(message.id);
+        if (!opened) {
+          const localPath = mediaUri.replace(/^file:\/\//, '');
+          await RNFS.unlink(localPath).catch(() => undefined);
+          setSnapLocalUris((prev) => {
+            const next = { ...prev };
+            delete next[message.id];
+            return next;
+          });
+          setConnectionError('This Snap has already been opened.');
+          return;
+        }
+        setMessages((prev) => prev.map((item) =>
+          item.id === message.id ? { ...item, snapState: 'opened' } : item
+        ));
+        setReplayEligibleSnaps((prev) => prev.includes(message.id) ? prev : [...prev, message.id]);
+        setActiveSnapMessage({ ...message, snapState: 'opened' });
+        setActiveSnapMediaUri(mediaUri);
+        return;
+      }
+
+      if (
+        message.snapState === 'opened' &&
+        replayEligibleSnapsRef.current.includes(message.id) &&
+        !message.snapEvents?.some((event) => event.type === 'replayed')
+      ) {
+        const replayed = await messaging.recordSnapEvent(message.id, 'replayed');
+        if (!replayed) return;
+        setReplayEligibleSnaps((prev) => prev.filter((id) => id !== message.id));
+        setActiveSnapMessage({ ...message, snapState: 'opened' });
+        setActiveSnapMediaUri(mediaUri);
+      }
+    } catch (error) {
+      const messageText = error instanceof Error ? error.message : String(error);
+      setConnectionError(messageText);
+      if (/expired|no longer available/i.test(messageText)) {
+        setMessages((prev) => prev.map((item) =>
+          item.id === message.id ? { ...item, snapState: 'expired' } : item
+        ));
+        setReplayEligibleSnaps((prev) => prev.filter((id) => id !== message.id));
+        const cachedUri = snapLocalUrisRef.current[message.id];
+        if (cachedUri) {
+          void RNFS.unlink(cachedUri.replace(/^file:\/\//, '')).catch(() => undefined);
+          setSnapLocalUris((prev) => {
+            const next = { ...prev };
+            delete next[message.id];
+            return next;
+          });
+        }
+      }
+    } finally {
+      openingSnapIds.current.delete(message.id);
     }
   };
 
   const handleSendText = (text: string) => {
     const content = { kind: 'text' as const, text, replyTo: replyingTo || undefined, sentAtClientTimestamp: Date.now() };
     setReplyingTo(null);
-    void sendEncryptedContent(content);
+    void sendEncryptedContent(content).catch(() => undefined);
   };
 
   const handleSendVoice = (durationMs: number, waveformPeaks: number[]) => {
     const content = { kind: 'voice' as const, replyTo: replyingTo || undefined, sentAtClientTimestamp: Date.now(), media: { storagePath: `encrypted_media/voice_${Date.now()}.bin`, cipherKeyBase64: '', ivBase64: '', hmacBase64: '', mimeType: 'audio/m4a', byteSize: 32768, durationMs, waveformPeaks } };
     setReplyingTo(null);
-    void sendEncryptedContent(content);
+    void sendEncryptedContent(content).catch(() => undefined);
   };
 
-  const handleCaptureSnap = (filterId: string, caption: string) => {
+  const handleCaptureSnap = async (
+    filterId: string,
+    caption: string,
+    localUri: string,
+    mediaKind: SnapCaptureKind,
+    durationMs?: number
+  ) => {
     setLocalPose('selfie');
     setTimeout(() => setLocalPose('idle'), 1900);
-    const content = { kind: 'snap' as const, text: caption, replyTo: replyingTo || undefined, sentAtClientTimestamp: Date.now() };
-    setReplyingTo(null);
-    void sendEncryptedContent(content);
+
+    const localPath = localUri.replace(/^file:\/\//, '');
+    let uploadedStoragePath: string | undefined;
+    try {
+      const stat = await RNFS.stat(localPath);
+      const byteSize = Number(stat.size);
+      if (!Number.isFinite(byteSize) || byteSize <= 0 || byteSize > 8 * 1024 * 1024) {
+        throw new Error('Snaps must be 8 MB or smaller. Try a shorter video.');
+      }
+
+      const base64 = await RNFS.readFile(localPath, 'base64');
+      const plaintext = Buffer.from(base64, 'base64');
+      const sourceExtension = localPath.split('.').pop()?.toLowerCase() || '';
+      const videoExtension = sourceExtension === 'mov' ? 'mov' : 'mp4';
+      const mimeType = mediaKind === 'video'
+        ? videoExtension === 'mov' ? 'video/quicktime' : 'video/mp4'
+        : 'image/jpeg';
+      const fileExtension = mediaKind === 'video' ? videoExtension : 'jpg';
+      const media = await messaging.uploadAndCreateEncryptedAttachmentDescriptor(
+        plaintext,
+        mimeType,
+        `snap_${Date.now()}.${fileExtension}`
+      );
+      uploadedStoragePath = media.storagePath;
+      media.snapMediaType = mediaKind;
+      if (durationMs) media.durationMs = durationMs;
+
+      const content = {
+        kind: 'snap' as const,
+        text: caption,
+        media,
+        replyTo: replyingTo || undefined,
+        sentAtClientTimestamp: Date.now(),
+      };
+      await sendEncryptedContent(content);
+      setReplyingTo(null);
+    } catch (error) {
+      if (uploadedStoragePath) {
+        await messaging.deleteSnapAttachment(uploadedStoragePath).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      await RNFS.unlink(localPath).catch(() => undefined);
+    }
   };
 
   const handleSelectReaction = (
@@ -159,18 +410,34 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     } else if (action === 'delete') {
       setMessages((prev) => prev.filter((m) => m.id !== target.id));
     } else if (action === 'save') {
-      const dummyBytes = Buffer.from(
-        target.content.text || 'Encrypted Saved Media Payload',
-        'utf8'
-      );
-      await VaultStorage.saveMediaToPersonalVault(vaultMasterKey, dummyBytes, {
-        id: `vault-${target.id}`,
-        sourceMessageId: target.id,
-        category: target.content.kind === 'snap' ? 'snaps' : 'documents',
-        mimeType: 'application/octet-stream',
-        fileName: `${target.content.kind}_${target.id.slice(-4)}.enc`,
-        byteSize: dummyBytes.length,
-      });
+      if (target.content.kind === 'snap') {
+        const mediaUri = snapLocalUris[target.id];
+        if (!mediaUri || target.senderId === localUid) {
+          setConnectionError('Open the received Snap first to save it to your vault.');
+          return;
+        }
+        const mediaBase64 = await RNFS.readFile(mediaUri.replace(/^file:\/\//, ''), 'base64');
+        const payload = Buffer.from(mediaBase64, 'base64');
+        await VaultStorage.saveMediaToPersonalVault(vaultMasterKey, payload, {
+          id: `snap-vault-${target.id}`,
+          sourceMessageId: target.id,
+          category: 'snaps',
+          mimeType: target.content.media?.mimeType || 'application/octet-stream',
+          fileName: target.content.media?.fileName || `Snap_${target.id.slice(-4)}`,
+          byteSize: payload.length,
+        });
+        await messaging.recordSnapEvent(target.id, 'saved');
+      } else {
+        const dummyBytes = Buffer.from(target.content.text || 'Encrypted Saved Media Payload', 'utf8');
+        await VaultStorage.saveMediaToPersonalVault(vaultMasterKey, dummyBytes, {
+          id: `vault-${target.id}`,
+          sourceMessageId: target.id,
+          category: 'documents',
+          mimeType: 'application/octet-stream',
+          fileName: `${target.content.kind}_${target.id.slice(-4)}.enc`,
+          byteSize: dummyBytes.length,
+        });
+      }
     }
   };
 
@@ -285,7 +552,15 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
                 message={item}
                 isOutgoing={item.senderId === localUid}
                 onLongPress={(m) => setSelectedMessageForMenu(m)}
-                onOpenSnap={(m) => setActiveSnapMessage(m)}
+                onOpenSnap={(m) => void handleOpenSnap(m)}
+                canOpenSnap={
+                  item.senderId !== localUid &&
+                  (
+                    item.snapState === 'unopened' ||
+                    (replayEligibleSnaps.includes(item.id) &&
+                      !item.snapEvents?.some((event) => event.type === 'replayed'))
+                  )
+                }
               />
             )}
           />
@@ -313,31 +588,20 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
 
         <SnapViewerModal
           snapMessage={activeSnapMessage}
-          onCloseAndConsume={(msg) => {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === msg.id ? { ...m, snapState: 'opened' } : m
-              )
-            );
-            setActiveSnapMessage(null);
-          }}
-          onDoubleTapSaveToVault={async (msg) => {
-            const payload = Buffer.from(
-              msg.content.text || 'Saved Snap Binary',
-              'utf8'
-            );
-            await VaultStorage.saveMediaToPersonalVault(
-              vaultMasterKey,
-              payload,
-              {
-                id: `snap-vault-${msg.id}`,
-                sourceMessageId: msg.id,
-                category: 'snaps',
-                mimeType: 'image/jpeg',
-                fileName: `Snap_${msg.id.slice(-4)}.jpg`,
-                byteSize: payload.length,
-              }
-            );
+          mediaUri={activeSnapMediaUri}
+          onCloseAndConsume={handleCloseSnapViewer}
+          onDoubleTapSaveToVault={async (msg, mediaUri) => {
+            const base64 = await RNFS.readFile(mediaUri.replace(/^file:\/\//, ''), 'base64');
+            const payload = Buffer.from(base64, 'base64');
+            await VaultStorage.saveMediaToPersonalVault(vaultMasterKey, payload, {
+              id: `snap-vault-${msg.id}`,
+              sourceMessageId: msg.id,
+              category: 'snaps',
+              mimeType: msg.content.media?.mimeType || 'application/octet-stream',
+              fileName: msg.content.media?.fileName || `Snap_${msg.id.slice(-4)}`,
+              byteSize: payload.length,
+            });
+            await messaging.recordSnapEvent(msg.id, 'saved');
           }}
           onReplyToSnap={(snapMsg, replyText) => {
             const reply: ChatMessage = {
@@ -359,7 +623,7 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
               },
               reactions: {},
             };
-            void sendEncryptedContent(reply.content);
+            void sendEncryptedContent(reply.content).catch(() => undefined);
           }}
         />
 

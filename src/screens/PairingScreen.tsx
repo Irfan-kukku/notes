@@ -35,7 +35,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({ onPaired }) => {
   };
 
   const join = async () => {
-    if (code.trim().length < 6) return;
+    if (code.trim().length !== 8) return;
     try {
       setBusy(true); setError('');
       const result = await PairingService.joinPairing(code);
@@ -110,7 +110,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({ onPaired }) => {
               style={styles.input}
               autoFocus
             />
-            <Pressable style={[styles.primary, code.length < 6 && styles.disabled]} onPress={join} disabled={busy || code.length < 6}>
+            <Pressable style={[styles.primary, code.length !== 8 && styles.disabled]} onPress={join} disabled={busy || code.length !== 8}>
               <Text style={styles.primaryText}>{busy ? 'Joining…' : 'Join private chat'}</Text>
             </Pressable>
             <Pressable style={styles.link} onPress={reset}><Text style={styles.linkText}>Back</Text></Pressable>

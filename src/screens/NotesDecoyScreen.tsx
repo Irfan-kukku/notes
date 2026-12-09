@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -7,6 +7,7 @@ import {
   FlatList,
   Pressable,
   SafeAreaView,
+  Alert,
 } from 'react-native';
 import { NoteCategory, NoteItem } from '../types';
 import { BiometricGate } from '../security/BiometricGate';
@@ -32,13 +33,25 @@ export const NotesDecoyScreen: React.FC<NotesDecoyScreenProps> = ({
     VaultStorage.saveNotes(updated);
   };
 
+  const unlockInFlight = useRef(false);
+
   const inspectForSecretTrigger = async (input: string, clearFn: () => void) => {
-    if (BiometricGate.matchesSecretTrigger(input)) {
-      clearFn();
+    if (!BiometricGate.matchesSecretTrigger(input) || unlockInFlight.current) return;
+    unlockInFlight.current = true;
+    clearFn();
+    try {
       const unsealedKey = await BiometricGate.authenticateAndUnsealVaultKey();
       if (unsealedKey) {
-        onSecretBiometricUnlockSuccess(unsealedKey);
+        await onSecretBiometricUnlockSuccess(unsealedKey);
+      } else {
+        const detail = BiometricGate.lastError ? `\n\nDetails: ${BiometricGate.lastError}` : '';
+        setTimeout(() => Alert.alert(
+          'Unlock cancelled',
+          `Face ID did not unlock the private vault. Try typing the secret trigger again and complete Face ID.${detail}`
+        ), 600);
       }
+    } finally {
+      unlockInFlight.current = false;
     }
   };
 
