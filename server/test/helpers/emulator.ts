@@ -12,12 +12,9 @@ export interface EmulatorEnvironment {
 }
 
 export function assertSafeEmulatorEnvironment(env: EmulatorEnvironment): void {
-  const projectId = env.GCLOUD_PROJECT;
-  if (projectId !== "demo-folio-notes") {
+  // Exact allowlist: no non-demo or production project can pass this check.
+  if (env.GCLOUD_PROJECT !== "demo-folio-notes") {
     throw new Error("Unsafe test environment: GCLOUD_PROJECT must equal demo-folio-notes.");
-  }
-  if (!projectId.startsWith("demo-") || projectId === "note-app-3ac78") {
-    throw new Error("Unsafe test environment: production Firebase projects are forbidden.");
   }
   if (!env.FIRESTORE_EMULATOR_HOST || !env.FIREBASE_AUTH_EMULATOR_HOST) {
     throw new Error("Unsafe test environment: Firestore and Auth emulator hosts are required.");
