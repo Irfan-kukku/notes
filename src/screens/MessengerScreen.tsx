@@ -34,6 +34,7 @@ import { Palette, Radius, Spacing } from '../theme/tokens';
 import { MessagingService } from '../services/MessagingService';
 import { FirebaseClient } from '../services/FirebaseClient';
 import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
+import { MessageCache } from '../services/MessageCache';
 import * as ScreenCapture from 'expo-screen-capture';
 
 interface MessengerScreenProps {
@@ -55,6 +56,7 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const signalEngine = useMemo(() => new SignalE2EEEngine(), []);
   const messaging = useMemo(() => new MessagingService(roomId, signalEngine), [roomId, signalEngine]);
+  const messageCache = useMemo(() => new MessageCache(vaultMasterKey, roomId), [vaultMasterKey, roomId]);
   const localUid = FirebaseClient.currentUserId;
   const [peerPose, setPeerPose] = useState<StickmanPose>('idle');
   const [replyingTo, setReplyingTo] = useState<QuotedReplyMetadata | null>(null);
@@ -74,19 +76,40 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
 
   useEffect(() => {
+    // Restore locally decrypted history immediately; Firestore's Signal
+    // ciphertext cannot be decrypted a second time after the ratchet advances.
+    try {
+      const cached = messageCache.load();
+      if (cached.length > 0) setMessages(cached);
+    } catch (error) {
+      console.warn('Could not load cached history', error);
+    }
+
     let unsubscribe: (() => void) | undefined;
     let cancelled = false;
+
     (async () => {
       try {
         if (!roomId) throw new Error('Private pairing is not ready.');
-        if (!FirebaseClient.currentUserId) throw new Error('Folio Notes is not signed in on this device.');
-        await messaging.preparePrivatePairSession();
+        if (!FirebaseClient.currentUserId) {
+          throw new Error('Folio Notes is not signed in on this device.');
+        }
+
+        // Publish our bundle, then subscribe without waiting for the peer bundle.
+        await messaging.prepareRoomAndPublishBundle();
+        if (cancelled) return;
+
+        // Outgoing session setup runs independently. Only sending waits for it.
+        void messaging.ensureOutgoingSessionReady().catch((error) =>
+          console.warn('Outgoing secure session is not ready yet', error)
+        );
         void messaging.cleanupExpiredSnapAttachments().catch((error) =>
           console.warn('Could not clean expired Snap uploads', error)
         );
-        if (cancelled) return;
+
         setConnectionState('connected');
         setConnectionError(null);
+
         const unsubscribeMessages = messaging.subscribeToEncryptedMessages(
           (message) => setMessages((prev) => {
             const existing = prev.find((item) => item.id === message.id);
@@ -95,18 +118,21 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
               ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
               : item);
           }),
-          (error) => { setConnectionState('error'); setConnectionError(error.message); }
+          (error) => {
+            setConnectionState('error');
+            setConnectionError(error.message);
+          }
         );
+
         const unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
           roomId,
           (pose) => setPeerPose(pose),
           (error) => setConnectionError(error.message)
         );
+
         unsubscribe = () => {
           unsubscribeMessages();
           unsubscribePresence();
-          // Mark this device offline when leaving the messenger. This is
-          // presence-only metadata; no message content is involved.
           void FirebaseClient.updatePresencePose(roomId, 'offline');
         };
       } catch (error) {
@@ -115,8 +141,14 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         setConnectionError(error instanceof Error ? error.message : String(error));
       }
     })();
-    return () => { cancelled = true; unsubscribe?.(); };
-  }, [messaging, roomId]);
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [messaging, messageCache, roomId]);
+
+
 
   // Subscribe to immutable server-side receipts for every Snap in the visible chat.
   useEffect(() => {
@@ -143,6 +175,14 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   useEffect(() => { snapLocalUrisRef.current = snapLocalUris; }, [snapLocalUris]);
   useEffect(() => { replayEligibleSnapsRef.current = replayEligibleSnaps; }, [replayEligibleSnaps]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+
+  useEffect(() => {
+    try {
+      messageCache.save(messages);
+    } catch (error) {
+      console.warn('Could not cache message history', error);
+    }
+  }, [messages, messageCache]);
 
   // Remove decrypted cache files when leaving the messenger. Unused replay
   // rights end with this session, so their cloud ciphertext can be deleted too.
