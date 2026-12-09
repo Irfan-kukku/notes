@@ -6,13 +6,18 @@
     "node": "22.x"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:emulator": "firebase emulators:exec --only firestore,auth --project demo-folio-notes \"npm test\""
   },
   "dependencies": {
     "firebase-admin": "^13.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
-    "typescript": "^5.6.3"
+    "typescript": "^5.6.3",
+    "vitest": "^3.2.4",
+    "firebase-tools": "^14.12.1"
   }
 }
