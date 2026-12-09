@@ -113,10 +113,18 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         const unsubscribeMessages = messaging.subscribeToEncryptedMessages(
           (message) => setMessages((prev) => {
             const existing = prev.find((item) => item.id === message.id);
-            if (!existing) return [message, ...prev];
-            return prev.map((item) => item.id === message.id
-              ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
-              : item);
+            const next = existing
+              ? prev.map((item) => item.id === message.id
+                ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
+                : item)
+              : [...prev, message];
+            next.sort((a, b) => b.createdAt - a.createdAt);
+            try {
+              messageCache.save(next);
+            } catch (error) {
+              console.warn('Could not cache history', error);
+            }
+            return next;
           }),
           (error) => {
             setConnectionState('error');
@@ -175,14 +183,6 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   useEffect(() => { snapLocalUrisRef.current = snapLocalUris; }, [snapLocalUris]);
   useEffect(() => { replayEligibleSnapsRef.current = replayEligibleSnaps; }, [replayEligibleSnaps]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
-
-  useEffect(() => {
-    try {
-      messageCache.save(messages);
-    } catch (error) {
-      console.warn('Could not cache message history', error);
-    }
-  }, [messages, messageCache]);
 
   // Remove decrypted cache files when leaving the messenger. Unused replay
   // rights end with this session, so their cloud ciphertext can be deleted too.
@@ -271,7 +271,24 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     try {
       const recipientId = await FirebaseClient.getPeerUid();
       const id = await messaging.sendEncryptedPayload(recipientId, content);
-      setMessages((prev) => [{ id, senderId: localUid ?? '', recipientId, createdAt: content.sentAtClientTimestamp, deliveryStatus: 'sent', snapState: content.kind === 'snap' ? 'unopened' : undefined, content, reactions: {} }, ...prev]);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [{
+          id,
+          senderId: localUid ?? '',
+          recipientId,
+          createdAt: content.sentAtClientTimestamp,
+          deliveryStatus: 'sent',
+          snapState: content.kind === 'snap' ? 'unopened' : undefined,
+          content,
+          reactions: {},
+        }, ...prev];
+        try {
+          messageCache.save(next);
+        } catch (error) {
+          console.warn('Could not cache history', error);
+        }
+        return next;
+      });
       return id;
     } catch (error) {
       setConnectionState('error');
