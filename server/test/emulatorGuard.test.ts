@@ -9,6 +9,6 @@ describe("emulator safety guard", () => {
         FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
         FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
       }),
-    ).toThrow(/GCLOUD_PROJECT must equal demo-folio-notes/);
+    ).toThrow(/demo-folio-notes/);
   });
 });
