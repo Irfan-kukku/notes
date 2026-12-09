@@ -1,7 +1,7 @@
 import '../polyfills';
 import { MMKV } from 'react-native-mmkv';
 import QuickCrypto from 'react-native-quick-crypto';
-import { ChatMessage } from '../types';
+import type { ChatMessage } from '../types';
 
 const MAX_CACHED_MESSAGES = 500;
 const IV_BYTES = 12;
@@ -22,17 +22,13 @@ export class MessageCache {
     if (!vaultMasterKey || vaultMasterKey.length === 0) {
       throw new Error('The vault must be unlocked before opening message history.');
     }
-    if (!roomId.trim()) {
-      throw new Error('A valid conversation room is required for message history.');
-    }
-
     this.storage = new MMKV({ id: 'folio-message-history-store' });
     this.aesKey = QuickCrypto.createHash('sha256')
       .update(Buffer.from('folio-notes-message-cache-v1:', 'utf8'))
       .update(vaultMasterKey)
       .update(Buffer.from(roomId, 'utf8'))
       .digest() as unknown as Buffer;
-    this.cacheKey = `history_${roomId}`;
+    this.cacheKey = `history_${roomId || 'unpaired'}`;
   }
 
   private encrypt(plaintext: string): string {
