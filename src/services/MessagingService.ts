@@ -6,44 +6,74 @@ import { FirebaseClient } from './FirebaseClient';
 import { DecryptedMessageContent, DeliveryStatus, EncryptedMediaDescriptor, SnapEvent, SnapEventType, SnapLifecycleState } from '../types';
 
 export class MessagingService {
+  private localBundlePublished: Promise<void> | null = null;
+  private sessionReadyPromise: Promise<void> | null = null;
+  private decryptChain: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly roomId: string,
     private readonly signalEngine: SignalE2EEEngine
   ) {}
 
-  async preparePrivatePairSession(): Promise<void> {
+  /**
+   * Ensures the room exists and publishes this device's public pre-key bundle.
+   * It deliberately does not wait for the peer's bundle or Signal session.
+   */
+  async prepareRoomAndPublishBundle(): Promise<void> {
     await FirebaseClient.ensurePrivatePairRoom(this.roomId);
     if (!FirebaseClient.currentUserId) throw new Error('Authentication required.');
-
-    // Both devices can enter the chat at nearly the same time. The peer may
-    // therefore not have published its public pre-key bundle yet. Retry the
-    // read for a short bounded window instead of failing the chat on a race.
     await this.publishLocalPreKeyBundle();
-
-    const peerUid = await FirebaseClient.getPeerUid();
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      try {
-        const bundle = await FirebaseClient.getPeerPreKeyBundle(this.roomId, peerUid);
-        await this.signalEngine.establishSessionWithPeer(bundle);
-        return;
-      } catch (error) {
-        lastError = error;
-        if (attempt === 19) break;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-    }
-
-    throw lastError instanceof Error
-      ? lastError
-      : new Error('Peer secure session is not ready yet.');
   }
 
   async publishLocalPreKeyBundle(): Promise<void> {
-    const uid = FirebaseClient.currentUserId;
-    if (!uid) throw new Error('Authentication required.');
-    const bundle = await this.signalEngine.initializeDeviceIdentity(uid);
-    await FirebaseClient.publishPreKeyBundle(this.roomId, bundle);
+    if (!this.localBundlePublished) {
+      this.localBundlePublished = (async () => {
+        const uid = FirebaseClient.currentUserId;
+        if (!uid) throw new Error('Authentication required.');
+        const bundle = await this.signalEngine.initializeDeviceIdentity(uid);
+        await FirebaseClient.publishPreKeyBundle(this.roomId, bundle);
+      })().catch((error) => {
+        this.localBundlePublished = null;
+        throw error;
+      });
+    }
+    return this.localBundlePublished;
+  }
+
+  /**
+   * Builds the outgoing Signal session in the background. The chat listener
+   * does not wait for this; only an outgoing send waits for session readiness.
+   */
+  ensureOutgoingSessionReady(): Promise<void> {
+    if (!this.sessionReadyPromise) {
+      this.sessionReadyPromise = (async () => {
+        try {
+          await this.publishLocalPreKeyBundle();
+          const peerUid = await FirebaseClient.getPeerUid();
+          let lastError: unknown;
+
+          for (let attempt = 0; attempt < 40; attempt += 1) {
+            try {
+              const bundle = await FirebaseClient.getPeerPreKeyBundle(this.roomId, peerUid);
+              await this.signalEngine.establishSessionWithPeer(bundle);
+              return;
+            } catch (error) {
+              lastError = error;
+              if (attempt === 39) break;
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+            }
+          }
+
+          throw lastError instanceof Error
+            ? lastError
+            : new Error('Peer secure session is not ready yet.');
+        } catch (error) {
+          this.sessionReadyPromise = null;
+          throw error;
+        }
+      })();
+    }
+    return this.sessionReadyPromise;
   }
 
   subscribeToEncryptedMessages(
@@ -52,36 +82,43 @@ export class MessagingService {
   ): () => void {
     const uid = FirebaseClient.currentUserId;
     if (!uid) throw new Error('Authentication required.');
+
     return firestore()
       .collection(`conversations/${this.roomId}/messages`)
       .orderBy('createdAt', 'asc')
       .onSnapshot(
-        async (snapshot) => {
+        (snapshot) => {
           for (const change of snapshot.docChanges()) {
-            // Signal messages must be decrypted once; status receipts use their own listener.
             if (change.type !== 'added') continue;
             const data = change.doc.data();
             if (data.senderId === uid) continue;
-            try {
-              const content = await this.signalEngine.decryptMessage(
-                data.senderId as string,
-                data.ciphertext as string,
-                Number(data.signalMessageType)
-              );
-              onMessage({
-                id: change.doc.id,
-                senderId: data.senderId as string,
-                recipientId: data.recipientId as string,
-                createdAt: data.createdAt?.toMillis?.() ?? content.sentAtClientTimestamp,
-                deliveryStatus: (data.deliveryStatus ?? 'sent') as import('../types').DeliveryStatus,
-                snapState: data.snapState ?? undefined,
-                snapEvents: [],
-                content,
-                reactions: (data.encryptedReactions ?? {}) as Record<string, import('../types').ReactionIconId>,
+            const docId = change.doc.id;
+
+            // Signal's ratchet is stateful: never decrypt two messages concurrently.
+            this.decryptChain = this.decryptChain
+              .then(async () => {
+                const content = await this.signalEngine.decryptMessage(
+                  data.senderId as string,
+                  data.ciphertext as string,
+                  Number(data.signalMessageType)
+                );
+                onMessage({
+                  id: docId,
+                  senderId: data.senderId as string,
+                  recipientId: data.recipientId as string,
+                  createdAt: data.createdAt?.toMillis?.() ?? content.sentAtClientTimestamp,
+                  deliveryStatus: (data.deliveryStatus ?? 'sent') as import('../types').DeliveryStatus,
+                  snapState: data.snapState ?? undefined,
+                  snapEvents: [],
+                  content,
+                  reactions: (data.encryptedReactions ?? {}) as Record<string, import('../types').ReactionIconId>,
+                });
+              })
+              .catch((error) => {
+                // A failed historical replay is skipped; encrypted local history
+                // is the source for messages that were already decrypted earlier.
+                console.warn('Skipped undecryptable message', docId, error);
               });
-            } catch (error) {
-              console.warn('Skipped undecryptable message', change.doc.id, error);
-            }
           }
         },
         (error) => onError?.(error)
@@ -192,6 +229,9 @@ export class MessagingService {
     if (!senderId) throw new Error('Authentication required.');
     const peerUid = await FirebaseClient.getPeerUid();
     if (recipientUid !== peerUid) throw new Error('Folio Notes only permits messages to the paired user.');
+    // Sending waits for the peer session; incoming subscription never does.
+    await this.ensureOutgoingSessionReady();
+
     const { ciphertextBase64, messageType } = await this.signalEngine.encryptMessage(
       recipientUid,
       content
