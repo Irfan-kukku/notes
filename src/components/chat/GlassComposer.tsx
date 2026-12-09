@@ -36,7 +36,6 @@ export const GlassComposer: React.FC<GlassComposerProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTicks, setRecordingTicks] = useState(0);
   const [cancelledBySwipe, setCancelledBySwipe] = useState(false);
-  const [livePeaks, setLivePeaks] = useState<number[]>([]);
 
   const recordIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -87,7 +86,6 @@ export const GlassComposer: React.FC<GlassComposerProps> = ({
     setIsRecording(true);
     setCancelledBySwipe(false);
     setRecordingTicks(0);
-    setLivePeaks(livePeaksRef.current);
 
     recordIntervalRef.current = setInterval(() => {
       recordingTicksRef.current += 1;
@@ -98,7 +96,6 @@ export const GlassComposer: React.FC<GlassComposerProps> = ({
         Number((0.18 + Math.random() * 0.78).toFixed(2)),
       ];
       livePeaksRef.current = nextPeaks;
-      setLivePeaks(nextPeaks);
     }, 250);
   };
 
@@ -118,7 +115,6 @@ export const GlassComposer: React.FC<GlassComposerProps> = ({
 
     setIsRecording(false);
     setRecordingTicks(0);
-    setLivePeaks([]);
     recordingTicksRef.current = 0;
     livePeaksRef.current = [];
   };
