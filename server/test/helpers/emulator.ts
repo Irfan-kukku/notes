@@ -20,7 +20,7 @@ export function assertSafeEmulatorEnvironment(env: EmulatorEnvironment): void {
 
   // Exact allowlist also rejects the production project and every other project.
   if (projectId !== 'demo-folio-notes') {
-    throw new Error('Server tests require GCLOUD_PROJECT=demo-folio-notes.');
+    throw new Error('GCLOUD_PROJECT must equal demo-folio-notes.');
   }
 
   if (!env.FIRESTORE_EMULATOR_HOST || !env.FIREBASE_AUTH_EMULATOR_HOST) {
