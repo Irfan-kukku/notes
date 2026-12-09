@@ -19,16 +19,13 @@ export class MessageCache {
   private cacheWritable = true;
 
   constructor(vaultMasterKey: Buffer, roomId: string) {
-    if (!vaultMasterKey || vaultMasterKey.length === 0) {
-      throw new Error('The vault must be unlocked before opening message history.');
-    }
     this.storage = new MMKV({ id: 'folio-message-history-store' });
+    const roomSuffix = Buffer.from(`::${roomId}`, 'utf8');
     this.aesKey = QuickCrypto.createHash('sha256')
-      .update(Buffer.from('folio-notes-message-cache-v1:', 'utf8'))
-      .update(vaultMasterKey)
-      .update(Buffer.from(roomId, 'utf8'))
+      .update(vaultMasterKey as unknown as ArrayBuffer)
+      .update(roomSuffix as unknown as ArrayBuffer)
       .digest() as unknown as Buffer;
-    this.cacheKey = `history_${roomId || 'unpaired'}`;
+    this.cacheKey = `history_${roomId}`;
   }
 
   private encrypt(plaintext: string): string {
