@@ -1,7 +1,6 @@
-import '../polyfills';
 import { MMKV } from 'react-native-mmkv';
 import QuickCrypto from 'react-native-quick-crypto';
-import type { ChatMessage } from '../types';
+import { ChatMessage } from '../types';
 
 const MAX_CACHED_MESSAGES = 500;
 const IV_BYTES = 12;
@@ -9,14 +8,17 @@ const TAG_BYTES = 16;
 
 /**
  * Encrypted local store for already-decrypted chat history.
- * Only ciphertext is persisted. The AES key is derived from the unlocked
- * vault key and room ID, and remains in memory for this instance only.
+ *
+ * Signal messages can be decrypted only once, so after a restart the Firestore
+ * ciphertext can no longer be reopened. This cache keeps the decrypted history
+ * on the device, encrypted with AES-256-GCM under a key derived from the
+ * biometric vault key and the room id. The key is held in memory only and is
+ * never written to disk, logs, or Firestore.
  */
 export class MessageCache {
   private readonly storage: MMKV;
   private readonly cacheKey: string;
   private readonly aesKey: Buffer;
-  private cacheWritable = true;
 
   constructor(vaultMasterKey: Buffer, roomId: string) {
     this.storage = new MMKV({ id: 'folio-message-history-store' });
@@ -28,8 +30,19 @@ export class MessageCache {
     this.cacheKey = `history_${roomId}`;
   }
 
+  private static secureRandomBytes(length: number): Buffer {
+    const cryptoObject = (globalThis as unknown as { crypto?: Crypto }).crypto;
+    const getRandomValues = cryptoObject?.getRandomValues;
+    if (typeof getRandomValues !== 'function') {
+      throw new Error('Secure random generation is unavailable for the message cache.');
+    }
+    const bytes = new Uint8Array(length);
+    getRandomValues.call(cryptoObject, bytes);
+    return Buffer.from(bytes);
+  }
+
   private encrypt(plaintext: string): string {
-    const iv = QuickCrypto.randomBytes(IV_BYTES) as unknown as Buffer;
+    const iv = MessageCache.secureRandomBytes(IV_BYTES);
     const cipher = QuickCrypto.createCipheriv(
       'aes-256-gcm',
       this.aesKey as unknown as Buffer,
@@ -62,61 +75,37 @@ export class MessageCache {
       ]);
       return decrypted.toString('utf8');
     } catch {
+      // Wrong key or tampered data fails closed: returns no history, never crashes.
       return null;
     }
   }
 
-  /** Returns cached history newest-first, or an empty list if none is available. */
+  /** Returns cached history newest-first, or an empty list if none or undecryptable. */
   load(): ChatMessage[] {
     const stored = this.storage.getString(this.cacheKey);
     if (!stored) return [];
-
     const json = this.decrypt(stored);
-    if (json === null) {
-      // Do not overwrite history encrypted under a different vault key.
-      this.cacheWritable = false;
-      return [];
-    }
-
+    if (!json) return [];
     try {
-      const parsed: unknown = JSON.parse(json);
-      if (!Array.isArray(parsed)) {
-        this.cacheWritable = false;
-        return [];
-      }
-      return parsed.filter((item): item is ChatMessage =>
-        Boolean(
-          item &&
-          typeof item === 'object' &&
-          typeof (item as ChatMessage).id === 'string' &&
-          typeof (item as ChatMessage).senderId === 'string' &&
-          typeof (item as ChatMessage).recipientId === 'string' &&
-          typeof (item as ChatMessage).createdAt === 'number' &&
-          (item as ChatMessage).content &&
-          typeof (item as ChatMessage).content === 'object'
-        )
-      );
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed as ChatMessage[];
     } catch {
-      this.cacheWritable = false;
       return [];
     }
   }
 
-  /** Stores history de-duplicated by id, newest-first, bounded to the last N. */
+  /** Stores history de-duplicated by id, newest-first, bounded to the last N messages. */
   save(messages: ChatMessage[]): void {
-    if (!this.cacheWritable) return;
-
     const deduped = new Map<string, ChatMessage>();
     for (const message of messages) deduped.set(message.id, message);
     const ordered = Array.from(deduped.values())
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, MAX_CACHED_MESSAGES);
-
     this.storage.set(this.cacheKey, this.encrypt(JSON.stringify(ordered)));
   }
 
   clear(): void {
     this.storage.delete(this.cacheKey);
-    this.cacheWritable = true;
   }
 }
