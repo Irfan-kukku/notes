@@ -22,12 +22,19 @@ export class MessageCache {
 
   constructor(vaultMasterKey: Buffer, roomId: string) {
     this.storage = new MMKV({ id: 'folio-message-history-store' });
-    const roomSuffix = Buffer.from(`::${roomId}`, 'utf8');
-    this.aesKey = QuickCrypto.createHash('sha256')
-      .update(vaultMasterKey.toString('hex'), 'hex')
-      .update(roomSuffix.toString('hex'), 'hex')
-      .digest() as unknown as Buffer;
+
+    const hash = QuickCrypto.createHash('sha256');
+    hash.update(MessageCache.toArrayBuffer(vaultMasterKey));
+    hash.update(`::${roomId}`);
+
+    this.aesKey = hash.digest() as unknown as Buffer;
     this.cacheKey = `history_${roomId}`;
+  }
+
+  private static toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return copy.buffer;
   }
 
   private static secureRandomBytes(length: number): Buffer {
@@ -36,6 +43,7 @@ export class MessageCache {
     if (typeof getRandomValues !== 'function') {
       throw new Error('Secure random generation is unavailable for the message cache.');
     }
+
     const bytes = new Uint8Array(length);
     getRandomValues.call(cryptoObject, bytes);
     return Buffer.from(bytes);
@@ -48,10 +56,12 @@ export class MessageCache {
       this.aesKey as unknown as Buffer,
       iv as unknown as Buffer
     );
+
     const encrypted = Buffer.concat([
       cipher.update(Buffer.from(plaintext, 'utf8')) as unknown as Buffer,
       cipher.final() as unknown as Buffer,
     ]);
+
     const authTag = cipher.getAuthTag() as unknown as Buffer;
     return Buffer.concat([iv, authTag, encrypted]).toString('base64');
   }
@@ -60,32 +70,37 @@ export class MessageCache {
     try {
       const raw = Buffer.from(payload, 'base64');
       if (raw.length < IV_BYTES + TAG_BYTES) return null;
+
       const iv = raw.subarray(0, IV_BYTES);
       const authTag = raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
       const ciphertext = raw.subarray(IV_BYTES + TAG_BYTES);
+
       const decipher = QuickCrypto.createDecipheriv(
         'aes-256-gcm',
         this.aesKey as unknown as Buffer,
         iv as unknown as Buffer
       );
+
       decipher.setAuthTag(authTag as unknown as Buffer);
+
       const decrypted = Buffer.concat([
         decipher.update(ciphertext) as unknown as Buffer,
         decipher.final() as unknown as Buffer,
       ]);
+
       return decrypted.toString('utf8');
     } catch {
-      // Wrong key or tampered data fails closed: returns no history, never crashes.
       return null;
     }
   }
 
-  /** Returns cached history newest-first, or an empty list if none or undecryptable. */
   load(): ChatMessage[] {
     const stored = this.storage.getString(this.cacheKey);
     if (!stored) return [];
+
     const json = this.decrypt(stored);
     if (!json) return [];
+
     try {
       const parsed = JSON.parse(json) as unknown;
       if (!Array.isArray(parsed)) return [];
@@ -95,13 +110,17 @@ export class MessageCache {
     }
   }
 
-  /** Stores history de-duplicated by id, newest-first, bounded to the last N messages. */
   save(messages: ChatMessage[]): void {
     const deduped = new Map<string, ChatMessage>();
-    for (const message of messages) deduped.set(message.id, message);
+
+    for (const message of messages) {
+      deduped.set(message.id, message);
+    }
+
     const ordered = Array.from(deduped.values())
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, MAX_CACHED_MESSAGES);
+
     this.storage.set(this.cacheKey, this.encrypt(JSON.stringify(ordered)));
   }
 
