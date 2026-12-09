@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { getFirestore } from 'firebase-admin/firestore';
 import { PairingRecoveryService } from '../lib/recovery/PairingRecoveryService';
 import type { RecoveryDependencies } from '../lib/recovery/RecoveryDependencies';
 import { FakeClaimsAdapter } from './helpers/fakeClaims';
@@ -152,11 +152,12 @@ describe('PairingRecoveryService', () => {
 
   it('backup contains the complete original configuration and safe audit metadata', async () => {
     await seedConfig();
+    const originalStoredConfig = (await db.doc('privatePair/config').get()).data();
     const challenge = await issueChallenge();
     const result = await confirm(challenge);
     const backup = await db.doc(`privatePairBackups/${result.backupId}`).get();
     expect(backup.exists).toBe(true);
-    expect(backup.data()?.config).toEqual(originalConfig);
+    expect(backup.data()?.config).toEqual(originalStoredConfig);
     expect(backup.data()?.audit).toMatchObject({
       schemaVersion: 1,
       operation: 'pairing-config-recovery',
