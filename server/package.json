@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:emulator": "firebase emulators:exec --only firestore,auth --project demo-folio-notes \"npm test\""
+    "test:emulator": "firebase emulators:exec --config ../firebase.json --only firestore,auth --project demo-folio-notes \"npm test\""
   },
   "dependencies": {
     "firebase-admin": "^13.4.0"
