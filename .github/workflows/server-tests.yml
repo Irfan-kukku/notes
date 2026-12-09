@@ -1,16 +1,21 @@
 name: Server tests
 
 on:
+  workflow_dispatch:
   push:
-    branches:
-      - fix/safe-pairing-recovery
+    branches: [fix/safe-pairing-recovery]
     paths:
-      - "server/**"
+      - 'server/**'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/server-tests.yml'
   pull_request:
-    branches:
-      - fix/safe-pairing-recovery
+    branches: [fix/safe-pairing-recovery]
     paths:
-      - "server/**"
+      - 'server/**'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/server-tests.yml'
 
 permissions:
   contents: read
@@ -31,6 +36,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Java 21 for Firebase emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
 
       - name: Set up Node
         uses: actions/setup-node@v4
