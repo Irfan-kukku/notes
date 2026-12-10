@@ -77,3 +77,48 @@ export async function setAuthorizedDeviceClaim(
     deviceId,
   });
 }
+
+/**
+ * Apply a temporary deviceId claim around a pairing operation. If the
+ * Firestore operation fails, restore only deviceId and preserve every other
+ * claim as it exists at rollback time. A concurrently changed deviceId is
+ * never overwritten.
+ */
+export async function withAuthorizedDeviceClaim<T>(
+  auth: Auth,
+  uid: string,
+  deviceId: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  const before = await auth.getUser(uid);
+  const previousClaims = before.customClaims ?? {};
+  const hadPreviousDeviceId = Object.prototype.hasOwnProperty.call(previousClaims, 'deviceId');
+  const previousDeviceId = previousClaims.deviceId;
+
+  await auth.setCustomUserClaims(uid, { ...previousClaims, deviceId });
+
+  try {
+    return await operation();
+  } catch (operationError) {
+    try {
+      const current = await auth.getUser(uid);
+      const currentClaims = current.customClaims ?? {};
+
+      // Do not undo a newer device authorization written by another request.
+      if (currentClaims.deviceId === deviceId) {
+        const restoredClaims: Record<string, unknown> = { ...currentClaims };
+        if (hadPreviousDeviceId) {
+          restoredClaims.deviceId = previousDeviceId;
+        } else {
+          delete restoredClaims.deviceId;
+        }
+        await auth.setCustomUserClaims(uid, restoredClaims);
+      }
+    } catch {
+      // Preserve a safe, generic failure instead of exposing identity or claims.
+      throw new Error('Pairing failed and temporary device authorization could not be restored.');
+    }
+
+    throw operationError;
+  }
+}
