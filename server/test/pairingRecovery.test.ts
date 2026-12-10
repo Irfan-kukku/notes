@@ -10,6 +10,7 @@ import { FakeClaimsAdapter } from './helpers/fakeClaims';
 const testApp = initializeApp({ projectId: 'demo-folio-notes' }, 'pairing-recovery-contract-tests');
 const db = getFirestore(testApp);
 const SECRET = 'test-only-recovery-secret-with-at-least-32-bytes';
+const CLIENT_IP = '203.0.113.17';
 const NOW = 1_800_000_000_000;
 
 let clock = NOW;
@@ -52,6 +53,7 @@ async function reset(): Promise<void> {
     db.doc('conversations/pair_existing-room').delete(),
     deleteCollection('privatePairRecoveryChallenges'),
     deleteCollection('privatePairBackups'),
+    deleteCollection('privatePairRecoveryRateLimits'),
   ]);
   clock = NOW;
   backupFailure = false;
@@ -65,16 +67,20 @@ async function seedConfig(): Promise<void> {
   await db.doc('privatePair/config').set(originalConfig);
 }
 
-async function issueChallenge() {
-  return service.requestChallenge(SECRET);
+async function issueChallenge(clientIp = CLIENT_IP) {
+  return service.requestChallenge(SECRET, clientIp);
 }
 
-async function confirm(challenge: Awaited<ReturnType<typeof issueChallenge>>) {
+async function confirm(
+  challenge: Awaited<ReturnType<typeof issueChallenge>>,
+  clientIp = CLIENT_IP
+) {
   return service.confirm({
     suppliedSecret: SECRET,
     challengeId: challenge.challengeId,
     challengeToken: challenge.challengeToken,
     expectedFingerprint: challenge.configFingerprint,
+    clientIp,
   });
 }
 
@@ -92,7 +98,7 @@ afterAll(async () => deleteApp(testApp));
 describe('PairingRecoveryService', () => {
   it('invalid secret makes no recovery writes', async () => {
     await seedConfig();
-    await expect(service.requestChallenge('wrong-secret')).rejects.toThrow('Recovery authorization failed');
+    await expect(service.requestChallenge('wrong-secret', CLIENT_IP)).rejects.toThrow('Recovery authorization failed');
     expect(await counts()).toEqual({ challenges: 0, backups: 0 });
     expect((await db.doc('privatePair/config').get()).exists).toBe(true);
   });
@@ -222,5 +228,25 @@ describe('PairingRecoveryService', () => {
     } finally {
       spies.forEach((spy) => spy.mockRestore());
     }
+  });
+
+  it('challenge cannot be confirmed from a different client IP', async () => {
+    await seedConfig();
+    const challenge = await issueChallenge();
+    await expect(confirm(challenge, '203.0.113.18')).rejects.toThrow('Recovery challenge is invalid');
+    expect((await db.doc('privatePair/config').get()).exists).toBe(true);
+    expect((await counts()).backups).toBe(0);
+  });
+
+  it('rate-limits attempts using only a hashed client IP identifier', async () => {
+    await seedConfig();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await issueChallenge();
+    }
+    await expect(issueChallenge()).rejects.toMatchObject({ statusCode: 429 });
+    const rateLimits = await db.collection('privatePairRecoveryRateLimits').get();
+    expect(rateLimits.size).toBe(1);
+    expect(rateLimits.docs[0].id).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(rateLimits.docs[0].data())).not.toContain(CLIENT_IP);
   });
 });
