@@ -17,7 +17,7 @@ the emulator test environment.
 
 ## Two-step recovery protocol
 
-Both routes require HTTPS and the same header:
+Call both routes over HTTPS and include the same header:
 
 ```
 Authorization: Bearer <PAIRING_RECOVERY_SECRET>
@@ -55,8 +55,10 @@ One Firestore transaction:
 Only after that transaction commits does the service remove the `deviceId`
 custom claim from former members, preserving unrelated custom claims.
 
-It does not delete or modify conversations, pairings, Firebase Authentication
-user accounts, Signal keys, or local message caches. The backups,
+It does not modify conversations, pairings, Signal keys, or local message
+caches. It does not delete Firebase Authentication user accounts; it only
+removes the `deviceId` custom claim from former members and preserves their
+unrelated custom claims. The backups,
 challenge records, and rate-limit records are server-managed documents; the
 Firestore client rules do not grant mobile clients access to them.
 
