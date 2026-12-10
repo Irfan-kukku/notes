@@ -1,13 +1,26 @@
-import { randomBytes as cryptoRandomBytes, randomUUID } from 'node:crypto';
-import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
+import {
+  createHash,
+  randomBytes as cryptoRandomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { configFingerprint } from './configFingerprint';
 import { validateRecoverySecret } from './recoverySecret';
-import type { RecoveryChallenge, RecoveryDependencies, RecoveryResult } from './RecoveryDependencies';
+import {
+  RecoveryServiceError,
+  type RecoveryChallenge,
+  type RecoveryDependencies,
+  type RecoveryResult,
+} from './RecoveryDependencies';
 
 const CONFIG_PATH = 'privatePair/config';
 const CHALLENGE_COLLECTION = 'privatePairRecoveryChallenges';
 const BACKUP_COLLECTION = 'privatePairBackups';
+const RATE_LIMIT_COLLECTION = 'privatePairRecoveryRateLimits';
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const MAX_ATTEMPTS_PER_WINDOW = 10;
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -20,6 +33,18 @@ function formerMemberUids(config: Record<string, unknown>): string[] {
   const members = config.members;
   if (!Array.isArray(members)) return [];
   return [...new Set(members.filter((uid): uid is string => typeof uid === 'string' && uid.length > 0))];
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/** Compare a stored SHA-256 hex digest without a data-dependent byte comparison. */
+function matchesTokenHash(storedHash: unknown, suppliedToken: string): boolean {
+  const validStoredHash = typeof storedHash === 'string' && /^[a-f0-9]{64}$/i.test(storedHash);
+  const expected = validStoredHash ? Buffer.from(storedHash as string, 'hex') : Buffer.alloc(32);
+  const supplied = Buffer.from(sha256(suppliedToken), 'hex');
+  return timingSafeEqual(expected, supplied) && validStoredHash;
 }
 
 export class PairingRecoveryService {
@@ -35,17 +60,56 @@ export class PairingRecoveryService {
     }
   }
 
+  private clientIpHash(clientIp: string): string {
+    const normalized = typeof clientIp === 'string' ? clientIp.trim() : '';
+    if (!normalized || normalized.length > 128) {
+      throw new RecoveryServiceError(400, 'Recovery request is invalid.');
+    }
+    // Raw client IPs are never persisted or logged.
+    return sha256(normalized);
+  }
+
+  private async recordAttempt(ipHash: string): Promise<void> {
+    const ref = this.dependencies.db.collection(RATE_LIMIT_COLLECTION).doc(ipHash);
+    const now = this.now();
+
+    await this.dependencies.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const data = snapshot.data();
+      const windowStartedAt = typeof data?.windowStartedAt === 'number' ? data.windowStartedAt : 0;
+      const attempts = windowStartedAt > now - RATE_WINDOW_MS && typeof data?.attempts === 'number'
+        ? data.attempts
+        : 0;
+
+      if (attempts >= MAX_ATTEMPTS_PER_WINDOW) {
+        throw new RecoveryServiceError(429, 'Recovery rate limit exceeded.');
+      }
+
+      transaction.set(ref, {
+        windowStartedAt: attempts === 0 ? now : windowStartedAt,
+        attempts: attempts + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
   private verifySecret(suppliedSecret: string): void {
     if (!validateRecoverySecret(this.dependencies.recoverySecret, suppliedSecret)) {
-      throw new Error('Recovery authorization failed.');
+      throw new RecoveryServiceError(401, 'Recovery authorization failed.');
     }
   }
 
-  async requestChallenge(suppliedSecret: string): Promise<RecoveryChallenge> {
+  async requestChallenge(suppliedSecret: string, clientIp: string): Promise<RecoveryChallenge> {
+    const ipHash = this.clientIpHash(clientIp);
+    await this.recordAttempt(ipHash);
     this.verifySecret(suppliedSecret);
+
     const configRef = this.dependencies.db.doc(CONFIG_PATH);
     const configSnapshot = await configRef.get();
-    if (!configSnapshot.exists) throw new Error('Recovery configuration is unavailable.');
+    if (!configSnapshot.exists) {
+      throw new RecoveryServiceError(409, 'Recovery configuration is unavailable.');
+    }
+
     const config = asRecord(configSnapshot.data());
     const fingerprint = configFingerprint(config);
     const token = this.random(32).toString('base64url');
@@ -53,8 +117,9 @@ export class PairingRecoveryService {
     const expiresAt = this.now() + CHALLENGE_TTL_MS;
 
     await this.dependencies.db.collection(CHALLENGE_COLLECTION).doc(challengeId).create({
-      tokenHash: configFingerprint({ token }),
+      tokenHash: sha256(token),
       configFingerprint: fingerprint,
+      ipHash,
       expiresAt: Timestamp.fromMillis(expiresAt),
       consumed: false,
       createdAt: FieldValue.serverTimestamp(),
@@ -68,10 +133,21 @@ export class PairingRecoveryService {
     challengeId: string;
     challengeToken: string;
     expectedFingerprint: string;
+    clientIp: string;
   }): Promise<RecoveryResult> {
+    const ipHash = this.clientIpHash(input.clientIp);
+    await this.recordAttempt(ipHash);
     this.verifySecret(input.suppliedSecret);
-    if (!input.challengeId || !input.challengeToken || !input.expectedFingerprint) {
-      throw new Error('Recovery challenge is invalid.');
+
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.challengeId) ||
+      typeof input.challengeToken !== 'string' ||
+      input.challengeToken.length < 32 ||
+      input.challengeToken.length > 128 ||
+      typeof input.expectedFingerprint !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(input.expectedFingerprint)
+    ) {
+      throw new RecoveryServiceError(400, 'Recovery challenge is invalid.');
     }
 
     const db = this.dependencies.db;
@@ -84,22 +160,24 @@ export class PairingRecoveryService {
       const challengeSnapshot = await transaction.get(challengeRef);
       const configSnapshot = await transaction.get(configRef);
       if (!challengeSnapshot.exists || !configSnapshot.exists) {
-        throw new Error('Recovery challenge or configuration is unavailable.');
+        throw new RecoveryServiceError(401, 'Recovery challenge is invalid or expired.');
       }
 
       const challenge = challengeSnapshot.data()!;
       const config = asRecord(configSnapshot.data());
       const now = this.now();
       const expiresAt = challenge.expiresAt as Timestamp;
-      const tokenHash = configFingerprint({ token: input.challengeToken });
 
-      if (challenge.consumed === true ||
-          !(expiresAt && typeof expiresAt.toMillis === 'function') ||
-          expiresAt.toMillis() <= now ||
-          challenge.tokenHash !== tokenHash ||
-          challenge.configFingerprint !== input.expectedFingerprint ||
-          configFingerprint(config) !== input.expectedFingerprint) {
-        throw new Error('Recovery challenge is invalid or expired.');
+      if (
+        challenge.consumed === true ||
+        !(expiresAt && typeof expiresAt.toMillis === 'function') ||
+        expiresAt.toMillis() <= now ||
+        challenge.ipHash !== ipHash ||
+        !matchesTokenHash(challenge.tokenHash, input.challengeToken) ||
+        challenge.configFingerprint !== input.expectedFingerprint ||
+        configFingerprint(config) !== input.expectedFingerprint
+      ) {
+        throw new RecoveryServiceError(401, 'Recovery challenge is invalid or expired.');
       }
 
       formerMembers = formerMemberUids(config);
