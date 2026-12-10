@@ -34,7 +34,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       throw new HttpError(409, 'This Folio Notes pair is already configured.');
     }
 
-    return await withAuthorizedDeviceClaim(auth, uid, deviceId, async () => {
+    const payload = await withAuthorizedDeviceClaim(auth, uid, deviceId, async () => {
       let createdCode: string | null = null;
       let roomId = '';
 
@@ -77,13 +77,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         throw new HttpError(503, 'Could not reserve a pairing code. Please try again.');
       }
 
-      return res.status(200).json({
+      return {
         pairingId: createdCode,
         code: createdCode,
         roomId,
         status: 'waiting',
-      });
+      };
     });
+
+    return res.status(200).json(payload);
   } catch (error) {
     return sendApiError(res, error);
   }
