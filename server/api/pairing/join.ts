@@ -50,8 +50,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       throw new HttpError(400, 'Use the code from the other device.');
     }
 
-    return await withAuthorizedDeviceClaim(auth, uid, deviceId, async () => {
-      const result = await db.runTransaction(async (transaction) => {
+    const result = await withAuthorizedDeviceClaim(auth, uid, deviceId, async () => {
+      return db.runTransaction(async (transaction) => {
         const configSnapshot = await transaction.get(configRef);
         const pairingSnapshot = await transaction.get(pairingRef);
 
@@ -108,9 +108,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
         return { roomId, peerUid: pairing.hostUid };
       });
-
-      return res.status(200).json(result);
     });
+
+    return res.status(200).json(result);
   } catch (error) {
     return sendApiError(res, error);
   }
