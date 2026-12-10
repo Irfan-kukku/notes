@@ -26,3 +26,13 @@ export interface RecoveryResult {
   backupId: string;
   claimsCleanup: 'complete' | 'partial';
 }
+
+export class RecoveryServiceError extends Error {
+  constructor(
+    public readonly statusCode: 400 | 401 | 409 | 429,
+    message: string
+  ) {
+    super(message);
+    this.name = 'RecoveryServiceError';
+  }
+}
