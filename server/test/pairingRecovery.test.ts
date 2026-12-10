@@ -230,6 +230,18 @@ describe('PairingRecoveryService', () => {
     }
   });
 
+  it('stores only a challenge-token hash and expires exactly five minutes after issue', async () => {
+    await seedConfig();
+    const challenge = await issueChallenge();
+    const stored = (await db.doc(`privatePairRecoveryChallenges/${challenge.challengeId}`).get()).data();
+    expect(stored?.tokenHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored?.tokenHash).not.toBe(challenge.challengeToken);
+    expect(stored?.ipHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(stored)).not.toContain(challenge.challengeToken);
+    expect(JSON.stringify(stored)).not.toContain(CLIENT_IP);
+    expect(challenge.expiresAt - clock).toBe(5 * 60 * 1000);
+  });
+
   it('challenge cannot be confirmed from a different client IP', async () => {
     await seedConfig();
     const challenge = await issueChallenge();
