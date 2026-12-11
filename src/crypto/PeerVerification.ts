@@ -1,4 +1,3 @@
-import '../polyfills';
 import QuickCrypto from 'react-native-quick-crypto';
 
 const VERIFICATION_VERSION = 'FOLIO-NOTES-PEER-VERIFICATION-V1';
