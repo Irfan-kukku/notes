@@ -24,7 +24,7 @@ export function fingerprintIdentityKey(identityKeyBase64: string): string {
 }
 
 export function fingerprintVerificationCode(code: string): string {
-  if (!/^\\d{5}( \\d{5}){11}$/.test(code)) {
+  if (!/^\d{5}( \d{5}){11}$/.test(code)) {
     throw new Error('The device verification code is invalid.');
   }
   return sha256(`${VERIFICATION_VERSION}|code|${code}`);
