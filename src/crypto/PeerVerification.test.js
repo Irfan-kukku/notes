@@ -18,7 +18,7 @@ describe('Folio Notes peer verification code', () => {
     const fromB = createPeerVerificationCode(userB, keyB, userA, keyA);
 
     expect(fromA).toBe(fromB);
-    expect(fromA).toMatch(/^\\d{5}( \\d{5}){11}$/);
+    expect(fromA).toMatch(/^\d{5}( \d{5}){11}$/);
   });
 
   it('changes when either paired identity key changes', () => {
