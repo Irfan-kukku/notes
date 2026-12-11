@@ -255,7 +255,10 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     return () => {
       cancelled = true;
       unsubscribe?.();
+      unsubscribeMessages?.();
+      unsubscribePresence?.();
       unsubscribeVerification?.();
+      unsubscribeRecovery?.();
     };
   }, [messaging, messageCache, roomId]);
 
