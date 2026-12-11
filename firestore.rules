@@ -121,6 +121,7 @@ service cloud.firestore {
           request.resource.data.ciphertext is string &&
           !('plaintext' in request.resource.data);
         allow update: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId) &&
           request.resource.data.senderId == resource.data.senderId &&
           request.resource.data.recipientId == resource.data.recipientId &&
           request.resource.data.ciphertext == resource.data.ciphertext &&
@@ -186,9 +187,11 @@ service cloud.firestore {
       // expires after 31 days; only the paired devices can access the data.
       match /attachments/{blobId} {
         allow read: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId) &&
           (request.auth.uid == resource.data.senderId ||
            request.auth.uid == resource.data.recipientId);
         allow create: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId) &&
           request.resource.data.keys().hasAll([
             'senderId', 'recipientId', 'chunkCount',
             'encryptedByteLength', 'createdAt', 'expiresAt'
@@ -217,10 +220,12 @@ service cloud.firestore {
 
         match /chunks/{chunkId} {
           allow read: if isAuthorizedParticipant(roomId) &&
+            isReplacementIdentityVerified(roomId) &&
             request.time < get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.expiresAt &&
             (request.auth.uid == get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.senderId ||
              request.auth.uid == get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.recipientId);
           allow create: if isAuthorizedParticipant(roomId) &&
+            isReplacementIdentityVerified(roomId) &&
             request.time < get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.expiresAt &&
             get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.senderId == request.auth.uid &&
             (
