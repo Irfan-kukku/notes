@@ -24,11 +24,11 @@ The normal recovery case is one surviving device and one replaced device.
 - Preserve the existing room ID and the surviving member's position in the ordered member list.
 - The surviving client must not clear its cache, vault, or Signal store.
 
-### 2.2 Both-device replacement
+### 2.2 Both-device replacement — disabled in v1
 
-Both member slots may be rebound to new UID/device-ID pairs, but only after proving authority to recover both slots. Keep the same room ID and preserve the two-slot ordering.
+V1 must reject every request that attempts to replace both slots or replace the surviving device's own slot. Recovery when both devices are lost is not supported. It remains disabled until a separate offline recovery-key design is specified, independently reviewed, and covered by its own tests.
 
-A freshly installed device has newly generated local vault and Signal keys. It can establish a new Signal session and decrypt messages exchanged after re-keying, but it cannot decrypt historical Double Ratchet ciphertext merely because it can access the old Firestore room. Historical recovery requires an independent encrypted export/backup or a separately designed end-to-end encrypted history transfer from a surviving device.
+A freshly installed device has newly generated local vault and Signal keys. It can establish a new Signal session and decrypt messages exchanged after re-keying, but it cannot decrypt historical Double Ratchet ciphertext merely because it can access the old Firestore room. Historical recovery requires an independent encrypted export/backup or a separately designed end-to-end encrypted history transfer.
 
 ## 3. Authorization and challenge protocol
 
@@ -40,11 +40,16 @@ The server endpoint must use HTTPS POST only. Reject non-HTTPS requests, query-s
 - Bind the challenge to the client-IP hash and a deterministic fingerprint covering both `privatePair/config` and `conversations/{roomId}`.
 - Re-read and revalidate all challenge and document state in the confirmation transaction.
 
-### Mandatory ownership-proof gate
+### V1 ownership proof — mandatory
 
-**The server secret and an IP-bound challenge are not proof that the caller owns either pairing slot.** Before implementation can be enabled, the protocol must define and verify an independent proof for every slot being rebound. At minimum, the single-device flow must require an authenticated, cryptographically verifiable approval from the surviving paired device, bound to the challenge, room ID, replacement UID, and replacement device ID. The both-device replacement flow needs a separately reviewed proof/recovery mechanism; it must not silently weaken this requirement.
+**The operator secret and an IP-bound challenge are not proof that the caller owns the pair.** V1 requires both:
 
-Do not implement or activate a membership-rebind endpoint while this ownership-proof gate is unresolved. Do not accept caller-supplied `replacedUid`, `newUid`, or `newDeviceId` as sufficient authorization by themselves.
+1. The operator secret `PAIRING_RECOVERY_SECRET`, sent only over HTTPS and compared using the existing SHA-256/timing-safe validation.
+2. A live Firebase ID token verified by Firebase Admin. The verified token UID must be one of the two current `privatePair/config.members`, and its `deviceId` claim must exactly equal `privatePair/config.devices[uid]`. This authenticated member is the surviving device and approves replacement of the other slot.
+
+The surviving-device token must be verified for both challenge issuance and confirmation. The confirmation transaction must re-check the current config and ensure the authenticated survivor is not the slot being replaced. V1 accepts exactly one replacement slot. Reject attempts to replace both slots, replace the surviving slot, use a non-member UID, use a mismatched `deviceId` claim, or set the replacement UID equal to the surviving UID.
+
+Do not accept caller-supplied `replacedUid`, `newUid`, or `newDeviceId` as sufficient authorization by themselves. Both-device-lost recovery remains disabled until a separate offline recovery-key design is specified and reviewed.
 
 ## 4. Atomic Firestore confirmation
 
@@ -113,7 +118,10 @@ The emulator contract suite must prove at least:
 - Full config and conversation metadata backups are created before the membership change commits.
 - Missing, expired, consumed, wrong-IP, wrong-token, or stale-fingerprint challenges cannot mutate either document.
 - Invalid/duplicate replacement UIDs and malformed device IDs are rejected.
-- Missing or invalid ownership proof cannot rebind membership.
+- A valid operator secret without a surviving-device Firebase ID token cannot rebind membership.
+- A non-member Firebase UID or mismatched `deviceId` claim cannot rebind membership.
+- The surviving-device ID token is re-verified at confirmation.
+- Replacing the surviving slot, replacing both slots, or colliding the replacement UID with the survivor is rejected.
 - A failed backup write leaves both source documents unchanged.
 - Concurrent confirmation consumes a challenge at most once.
 - Claim reconciliation failures produce recoverable partial success and retries do not repeat Firestore mutation.
