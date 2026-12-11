@@ -2,7 +2,8 @@ import firestore from '@react-native-firebase/firestore';
 import RNFS from 'react-native-fs';
 import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
 import { MediaCipher } from '../crypto/MediaCipher';
-import { DeviceVerificationApproval, FirebaseClient } from './FirebaseClient';
+import { FirebaseClient } from './FirebaseClient';
+import type { DeviceVerificationApproval } from './FirebaseClient';
 import {
   areReciprocalPeerApprovalsValid,
   fingerprintIdentityKey,
