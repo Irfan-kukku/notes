@@ -30,7 +30,7 @@ function asRecord(value: unknown): RecordValue {
     throw new RecoveryServiceError(409, 'Recovery configuration is unavailable.');
   }
   return value as RecordValue;
-}}
+}
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
