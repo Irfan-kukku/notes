@@ -61,6 +61,11 @@ describe('PersistentSignalProtocolStore recovery approval isolation', () => {
     expect(
       await store.isExplicitlyApprovedIdentity('replacement-account.1', unexpectedIdentity)
     ).toBe(false);
+
+    // A stale approval alone must not trust an identity whose actual Signal
+    // identity record has disappeared or been replaced.
+    mockKeychain.delete('com.folionotes.signal.remote.replacement-account');
+    expect(await store.hasExplicitPeerApproval('replacement-account.1')).toBe(false);
   });
 
   it('persists explicit approvals separately from existing peer-session records', async () => {
