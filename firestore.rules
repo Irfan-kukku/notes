@@ -145,11 +145,13 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/conversations/$(roomId)/messages/$(messageId)/snapEvents/opened).data.actorId == request.auth.uid
             )
           );
-        allow delete: if isAuthorizedParticipant(roomId);
+        allow delete: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId);
 
         match /snapEvents/{eventId} {
           allow read: if isAuthorizedParticipant(roomId);
           allow create: if isAuthorizedParticipant(roomId) &&
+            isReplacementIdentityVerified(roomId) &&
             request.resource.data.keys().hasAll(['type', 'actorId', 'createdAt']) &&
             request.resource.data.keys().hasOnly(['type', 'actorId', 'createdAt']) &&
             request.resource.data.actorId == request.auth.uid &&
@@ -219,6 +221,7 @@ service cloud.firestore {
           request.resource.data.expiresAt <= request.time + duration.value(31, 'd');
         allow update: if false;
         allow delete: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId) &&
           (request.auth.uid == resource.data.senderId ||
            request.auth.uid == resource.data.recipientId);
 
@@ -251,6 +254,7 @@ service cloud.firestore {
             request.resource.data.payload.size() <= 500000;
           allow update: if false;
           allow delete: if isAuthorizedParticipant(roomId) &&
+            isReplacementIdentityVerified(roomId) &&
             (request.auth.uid == get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.senderId ||
              request.auth.uid == get(/databases/$(database)/documents/conversations/$(roomId)/attachments/$(blobId)).data.recipientId);
         }
