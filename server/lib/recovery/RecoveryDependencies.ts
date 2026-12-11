@@ -29,7 +29,6 @@ export interface RecoveryResult {
   firestoreUpdated: true;
   claimsReconciled: boolean;
   failedClaimCount: number;
-  survivorUid: string;
 }
 
 export class RecoveryServiceError extends Error {
