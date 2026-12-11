@@ -4,6 +4,7 @@ import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
 import { MediaCipher } from '../crypto/MediaCipher';
 import { DeviceVerificationApproval, FirebaseClient } from './FirebaseClient';
 import {
+  areReciprocalPeerApprovalsValid,
   fingerprintIdentityKey,
   fingerprintVerificationCode,
 } from '../crypto/PeerVerification';
@@ -103,19 +104,17 @@ export class MessagingService {
     ]);
     if (!localApproval || !peerApproval) return false;
 
-    const reciprocalApprovalsMatch =
-      localApproval.approved === true &&
-      peerApproval.approved === true &&
-      localApproval.uid === info.localUid &&
-      localApproval.peerUid === info.peerUid &&
-      peerApproval.uid === info.peerUid &&
-      peerApproval.peerUid === info.localUid &&
-      localApproval.localIdentityKeyFingerprint === info.approval.localIdentityKeyFingerprint &&
-      localApproval.peerIdentityKeyFingerprint === info.approval.peerIdentityKeyFingerprint &&
-      peerApproval.localIdentityKeyFingerprint === info.approval.peerIdentityKeyFingerprint &&
-      peerApproval.peerIdentityKeyFingerprint === info.approval.localIdentityKeyFingerprint &&
-      localApproval.verificationCodeFingerprint === info.approval.verificationCodeFingerprint &&
-      peerApproval.verificationCodeFingerprint === info.approval.verificationCodeFingerprint;
+    const reciprocalApprovalsMatch = areReciprocalPeerApprovalsValid(
+      localApproval,
+      peerApproval,
+      {
+        localUid: info.localUid,
+        peerUid: info.peerUid,
+        localIdentityKeyFingerprint: info.approval.localIdentityKeyFingerprint,
+        peerIdentityKeyFingerprint: info.approval.peerIdentityKeyFingerprint,
+        verificationCodeFingerprint: info.approval.verificationCodeFingerprint,
+      }
+    );
 
     if (!reciprocalApprovalsMatch) return false;
 
