@@ -98,7 +98,93 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
 
     let unsubscribe: (() => void) | undefined;
     let unsubscribeVerification: (() => void) | undefined;
+    let unsubscribeRecovery: (() => void) | undefined;
+    let unsubscribeMessages: (() => void) | undefined;
+    let unsubscribePresence: (() => void) | undefined;
+    let messagesListenerStarted = false;
+    let recoveryObserved = false;
+    let recoveryKey: string | null = null;
     let cancelled = false;
+
+    const startMessageListener = () => {
+      if (messagesListenerStarted || cancelled) return;
+      messagesListenerStarted = true;
+      unsubscribeMessages = messaging.subscribeToEncryptedMessages(
+        (message) => setMessages((prev) => {
+          const existing = prev.find((item) => item.id === message.id);
+          const next = existing
+            ? prev.map((item) => item.id === message.id
+              ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
+              : item)
+            : [...prev, message];
+          next.sort((a, b) => b.createdAt - a.createdAt);
+          try {
+            messageCache.save(next);
+          } catch (error) {
+            console.warn('Could not cache history', error);
+          }
+          return next;
+        }),
+        (error) => {
+          setConnectionState('error');
+          setConnectionError(error.message);
+        }
+      );
+    };
+
+    const startRecoveryVerification = async () => {
+      // A room metadata update can happen while this screen is already open.
+      // Lock Signal before fetching details so no new identity is auto-trusted.
+      signalEngine.setExplicitPeerVerificationRequired(true);
+      messaging.resetOutgoingSessionReadiness();
+      recoveryObserved = true;
+
+      const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
+      if (!recoveryState || cancelled) return;
+      const nextRecoveryKey = `${recoveryState.replacedUid}:${recoveryState.replacementUid}`;
+      if (recoveryKey === nextRecoveryKey) return;
+      recoveryKey = nextRecoveryKey;
+
+      unsubscribeVerification?.();
+      unsubscribeVerification = undefined;
+      setDeviceVerificationInfo(null);
+      setDeviceVerificationApproved(false);
+      setDeviceVerificationWaiting(false);
+      setDeviceVerificationError(null);
+      setDeviceVerificationVisible(true);
+
+      const info = await messaging.getPeerVerificationInfo();
+      if (cancelled) return;
+      setDeviceVerificationInfo(info);
+
+      const alreadyVerified = await messaging.activatePeerVerification(info);
+      if (cancelled) return;
+      if (alreadyVerified) {
+        setDeviceVerificationApproved(true);
+        setDeviceVerificationVisible(false);
+        startMessageListener();
+        void messaging.ensureOutgoingSessionReady().catch((error) =>
+          setConnectionError(error instanceof Error ? error.message : String(error))
+        );
+        return;
+      }
+
+      unsubscribeVerification = messaging.subscribeForPeerVerification(
+        info,
+        () => {
+          if (cancelled) return;
+          setDeviceVerificationApproved(true);
+          setDeviceVerificationWaiting(false);
+          setDeviceVerificationVisible(false);
+          setDeviceVerificationError(null);
+          startMessageListener();
+          void messaging.ensureOutgoingSessionReady().catch((error) =>
+            setConnectionError(error instanceof Error ? error.message : String(error))
+          );
+        },
+        (error) => setDeviceVerificationError(error.message)
+      );
+    };
 
     (async () => {
       try {
@@ -110,9 +196,6 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         await messaging.prepareRoomAndPublishBundle();
         if (cancelled) return;
 
-        const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
-        signalEngine.setExplicitPeerVerificationRequired(Boolean(recoveryState));
-
         void messaging.cleanupExpiredSnapAttachments().catch((error) =>
           console.warn('Could not clean expired Snap uploads', error)
         );
@@ -120,77 +203,46 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         setConnectionState('connected');
         setConnectionError(null);
 
-        const unsubscribeMessages = messaging.subscribeToEncryptedMessages(
-          (message) => setMessages((prev) => {
-            const existing = prev.find((item) => item.id === message.id);
-            const next = existing
-              ? prev.map((item) => item.id === message.id
-                ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
-                : item)
-              : [...prev, message];
-            next.sort((a, b) => b.createdAt - a.createdAt);
-            try {
-              messageCache.save(next);
-            } catch (error) {
-              console.warn('Could not cache history', error);
-            }
-            return next;
-          }),
-          (error) => {
-            setConnectionState('error');
-            setConnectionError(error.message);
-          }
-        );
-
-        const unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
+        unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
           roomId,
           (pose) => setPeerPose(pose),
           (error) => setConnectionError(error.message)
         );
 
-        unsubscribe = () => {
-          unsubscribeMessages();
-          unsubscribePresence();
-          unsubscribeVerification?.();
-          void FirebaseClient.updatePresencePose(roomId, 'offline');
-        };
+        unsubscribeRecovery = FirebaseClient.subscribeToDeviceRecoveryState(
+          roomId,
+          () => {
+            void startRecoveryVerification().catch((error) => {
+              if (cancelled) return;
+              const message = error instanceof Error ? error.message : String(error);
+              setDeviceVerificationError(message);
+              setConnectionError(message);
+            });
+          },
+          (error) => setConnectionError(error.message)
+        );
 
+        // The listener's initial snapshot and this read cover both startup
+        // recovery and a recovery update racing with screen initialization.
+        const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
+        if (cancelled) return;
         if (recoveryState) {
-          setDeviceVerificationVisible(true);
-          const info = await messaging.getPeerVerificationInfo();
-          if (cancelled) return;
-          setDeviceVerificationInfo(info);
-
-          const alreadyVerified = await messaging.activatePeerVerification(info);
-          if (cancelled) return;
-          if (alreadyVerified) {
-            setDeviceVerificationApproved(true);
-            setDeviceVerificationVisible(false);
-            void messaging.ensureOutgoingSessionReady().catch((error) =>
-              setConnectionError(error instanceof Error ? error.message : String(error))
-            );
-          } else {
-            unsubscribeVerification = messaging.subscribeForPeerVerification(
-              info,
-              () => {
-                if (cancelled) return;
-                setDeviceVerificationApproved(true);
-                setDeviceVerificationWaiting(false);
-                setDeviceVerificationVisible(false);
-                setDeviceVerificationError(null);
-                void messaging.ensureOutgoingSessionReady().catch((error) =>
-                  setConnectionError(error instanceof Error ? error.message : String(error))
-                );
-              },
-              (error) => setDeviceVerificationError(error.message)
-            );
-          }
-        } else {
+          await startRecoveryVerification();
+        } else if (!recoveryObserved) {
           signalEngine.setExplicitPeerVerificationRequired(false);
+          startMessageListener();
           void messaging.ensureOutgoingSessionReady().catch((error) =>
             console.warn('Outgoing secure session is not ready yet', error)
           );
         }
+
+        unsubscribe = () => {
+          unsubscribeMessages?.();
+          unsubscribePresence?.();
+          unsubscribeVerification?.();
+          unsubscribeRecovery?.();
+          void FirebaseClient.updatePresencePose(roomId, 'offline');
+        };
       } catch (error) {
         if (cancelled) return;
         setConnectionState('error');
