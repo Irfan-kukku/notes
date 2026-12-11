@@ -133,17 +133,17 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     };
 
     const startRecoveryVerification = async () => {
-      // A room metadata update can happen while this screen is already open.
-      // Lock Signal before fetching details so no new identity is auto-trusted.
-      signalEngine.setExplicitPeerVerificationRequired(true);
-      messaging.resetOutgoingSessionReadiness();
-      recoveryObserved = true;
-
       const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
       if (!recoveryState || cancelled) return;
       const nextRecoveryKey = `${recoveryState.replacedUid}:${recoveryState.replacementUid}`;
       if (recoveryKey === nextRecoveryKey) return;
       recoveryKey = nextRecoveryKey;
+
+      // A room metadata update can happen while this screen is already open.
+      // Lock Signal before any new session or incoming message can be trusted.
+      signalEngine.setExplicitPeerVerificationRequired(true);
+      messaging.resetOutgoingSessionReadiness();
+      recoveryObserved = true;
 
       unsubscribeVerification?.();
       unsubscribeVerification = undefined;
@@ -212,6 +212,11 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         unsubscribeRecovery = FirebaseClient.subscribeToDeviceRecoveryState(
           roomId,
           () => {
+            // Lock synchronously on the Firestore notification; the verified
+            // metadata read below supplies the exact replacement identifiers.
+            signalEngine.setExplicitPeerVerificationRequired(true);
+            messaging.resetOutgoingSessionReadiness();
+            recoveryObserved = true;
             void startRecoveryVerification().catch((error) => {
               if (cancelled) return;
               const message = error instanceof Error ? error.message : String(error);
