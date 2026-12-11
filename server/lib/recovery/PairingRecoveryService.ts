@@ -30,6 +30,42 @@ function asRecord(value: unknown): RecordValue {
     throw new RecoveryServiceError(409, 'Recovery configuration is unavailable.');
   }
   return value as RecordValue;
+  /** Reconcile post-commit Auth claims from a durable backup without replaying Firestore membership writes. */
+  async retryClaimReconciliation(backupId: string): Promise<{ claimsReconciled: boolean; failedClaimCount: number }> {
+    if (typeof backupId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(backupId)) {
+      throw new RecoveryServiceError(400, 'Recovery backup reference is invalid.');
+    }
+    const backupRef = this.dependencies.db.doc(`${BACKUP_COLLECTION}/${backupId}`);
+    const snapshot = await backupRef.get();
+    if (!snapshot.exists) throw new RecoveryServiceError(404 as 400, 'Recovery backup is unavailable.');
+    const backup = asRecord(snapshot.data());
+    const state = asRecord(backup.claimReconciliation);
+    if (state.status === 'complete') return { claimsReconciled: true, failedClaimCount: 0 };
+    const newUid = state.newUid;
+    const replacedUid = state.replacedUid;
+    const newDeviceId = state.newDeviceId;
+    if (!isValidUid(newUid) || !isValidUid(replacedUid) || typeof newDeviceId !== 'string') {
+      throw new RecoveryServiceError(409, 'Recovery claim-reconciliation record is invalid.');
+    }
+    let failed = 0;
+    try {
+      const current = await this.dependencies.claims.read(newUid);
+      await this.dependencies.claims.write(newUid, { ...current, deviceId: newDeviceId });
+    } catch { failed += 1; }
+    try {
+      const current = await this.dependencies.claims.read(replacedUid);
+      const { deviceId: _removed, ...preserved } = current;
+      await this.dependencies.claims.write(replacedUid, preserved);
+    } catch { failed += 1; }
+    await backupRef.update({
+      'claimReconciliation.status': failed === 0 ? 'complete' : 'pending',
+      'claimReconciliation.failedCount': failed,
+      'claimReconciliation.attempts': FieldValue.increment(1),
+      'claimReconciliation.updatedAt': FieldValue.serverTimestamp(),
+    });
+    return { claimsReconciled: failed === 0, failedClaimCount: failed };
+  }
+
 }
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -194,7 +230,6 @@ export class PairingRecoveryService {
     const configRef = db.doc(CONFIG_PATH);
     const backupRef = db.collection(BACKUP_COLLECTION).doc();
     let roomId = '';
-    let survivorUid = '';
     let replacedUid = '';
     let newUid = '';
     let oldDeviceId = '';
@@ -275,7 +310,6 @@ export class PairingRecoveryService {
       transaction.update(challengeRef, {
         consumed: true, consumedAt: Timestamp.fromMillis(now), backupId: backupRef.id,
       });
-      survivorUid = survivor.uid;
       replacedUid = input.replacedUid;
       newUid = input.newUid;
     });
@@ -305,7 +339,6 @@ export class PairingRecoveryService {
       firestoreUpdated: true,
       claimsReconciled: failed === 0,
       failedClaimCount: failed,
-      survivorUid,
     };
   }
 }
