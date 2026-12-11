@@ -47,7 +47,7 @@ const originalConfig = {
   members: [SURVIVOR_UID, LOST_UID],
   devices: { [SURVIVOR_UID]: SURVIVOR_DEVICE, [LOST_UID]: LOST_DEVICE },
   roomId: ROOM_ID,
-  createdAt: new Date('2026-01-02T03:04:05.000Z'),
+  createdAt: Timestamp.fromMillis(Date.parse('2026-01-02T03:04:05.000Z')),
   unrelatedConfig: { encryptionVersion: 7, labels: ['alpha', 'beta'] },
 };
 const originalConversation = {
