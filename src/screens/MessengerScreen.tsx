@@ -86,6 +86,7 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   const [deviceVerificationApproved, setDeviceVerificationApproved] = useState(false);
   const [deviceVerificationWaiting, setDeviceVerificationWaiting] = useState(false);
   const [deviceVerificationError, setDeviceVerificationError] = useState<string | null>(null);
+  const retryDeviceVerificationRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     // Restore locally decrypted history immediately; Firestore's Signal
@@ -185,6 +186,18 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         },
         (error) => setDeviceVerificationError(error.message)
       );
+    };
+
+    retryDeviceVerificationRef.current = () => {
+      recoveryKey = null;
+      setDeviceVerificationError(null);
+      setDeviceVerificationInfo(null);
+      void startRecoveryVerification().catch((error) => {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setDeviceVerificationError(message);
+        setConnectionError(message);
+      });
     };
 
     (async () => {
@@ -818,16 +831,16 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
           }}
         />
 
-        {deviceVerificationInfo && (
-          <SecurityVerificationModal
-            visible={deviceVerificationVisible}
-            verificationCode={deviceVerificationInfo.verificationCode}
-            localApproved={deviceVerificationApproved}
-            waitingForPeer={deviceVerificationWaiting}
-            errorMessage={deviceVerificationError}
-            onApprove={() => void handleApproveReplacementDevice()}
-          />
-        )}
+        <SecurityVerificationModal
+          visible={deviceVerificationVisible}
+          verificationCode={deviceVerificationInfo?.verificationCode ?? null}
+          loading={!deviceVerificationInfo}
+          localApproved={deviceVerificationApproved}
+          waitingForPeer={deviceVerificationWaiting}
+          errorMessage={deviceVerificationError}
+          onApprove={() => void handleApproveReplacementDevice()}
+          onRetry={() => retryDeviceVerificationRef.current()}
+        />
 
         <CameraFilterModal
           visible={cameraModalVisible}
