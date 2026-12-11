@@ -1,0 +1,51 @@
+name: Mobile checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/safe-pairing-recovery]
+    paths:
+      - 'src/**'
+      - 'firestore.rules'
+      - 'package.json'
+      - 'babel.config.js'
+      - 'jest.config.js'
+      - 'tsconfig.json'
+      - '.github/workflows/mobile-checks.yml'
+  pull_request:
+    branches: [fix/safe-pairing-recovery]
+    paths:
+      - 'src/**'
+      - 'firestore.rules'
+      - 'package.json'
+      - 'babel.config.js'
+      - 'jest.config.js'
+      - 'tsconfig.json'
+      - '.github/workflows/mobile-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-checks:
+    name: Mobile typecheck and Jest tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package.json
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Jest tests
+        run: npm test -- --runInBand

@@ -11,6 +11,7 @@ import {
 } from '@privacyresearch/libsignal-protocol-typescript';
 import { SafeKeychain } from '../security/SafeKeychain';
 import { DecryptedMessageContent } from '../types';
+import { createPeerVerificationCode } from './PeerVerification';
 import {
   PersistentSignalProtocolStore,
   PREKEY_POOL_START,
@@ -48,6 +49,7 @@ export class SignalE2EEEngine {
   private localDeviceId = 1;
   private initialized = false;
   private initializationPromise: Promise<void> | null = null;
+  private explicitPeerVerificationRequired = false;
 
   constructor() {
     if (typeof globalThis.crypto !== 'undefined') {
@@ -167,6 +169,13 @@ export class SignalE2EEEngine {
     );
     const identityKeyBuf = toArrayBuffer(peerBundle.identityKeyBase64);
 
+    if (
+      this.explicitPeerVerificationRequired &&
+      !(await this.store.isExplicitlyApprovedIdentity(peerAddress.toString(), identityKeyBuf))
+    ) {
+      throw new Error('This replacement device has not been approved on both paired devices.');
+    }
+
     // Explicitly await trust check to prevent unawaited trust-check bypass
     const trusted = await this.store.isTrustedIdentity(
       peerAddress.getName(),
@@ -208,6 +217,7 @@ export class SignalE2EEEngine {
     payload: DecryptedMessageContent
   ): Promise<{ ciphertextBase64: string; messageType: number }> {
     await this.ensureInitialized();
+    await this.assertPeerApproved(recipientUserId);
     const peerAddress = new SignalProtocolAddress(recipientUserId, 1);
     const cipher = new SessionCipher(this.store, peerAddress);
 
@@ -232,6 +242,7 @@ export class SignalE2EEEngine {
     messageType: number
   ): Promise<DecryptedMessageContent> {
     await this.ensureInitialized();
+    await this.assertPeerApproved(senderUserId);
     const peerAddress = new SignalProtocolAddress(senderUserId, 1);
     const cipher = new SessionCipher(this.store, peerAddress);
 
@@ -251,6 +262,29 @@ export class SignalE2EEEngine {
     ) as DecryptedMessageContent;
   }
 
+  setExplicitPeerVerificationRequired(required: boolean): void {
+    this.explicitPeerVerificationRequired = required;
+  }
+
+  async approvePeerIdentity(peerUserId: string, peerIdentityKeyBase64: string): Promise<void> {
+    await this.ensureInitialized();
+    const address = new SignalProtocolAddress(peerUserId, 1);
+    await this.store.approveIdentityExplicitly(
+      address.toString(),
+      toArrayBuffer(peerIdentityKeyBase64)
+    );
+  }
+
+  private async assertPeerApproved(peerUserId: string): Promise<void> {
+    if (!this.explicitPeerVerificationRequired) return;
+    const approved = await this.store.hasExplicitPeerApproval(
+      new SignalProtocolAddress(peerUserId, 1).toString()
+    );
+    if (!approved) {
+      throw new Error('Messaging is locked until both paired devices approve the identity verification code.');
+    }
+  }
+
   generateSafetyNumber(
     localUserId: string,
     peerUserId: string,
@@ -259,19 +293,13 @@ export class SignalE2EEEngine {
     if (!this.identityKeyPair) {
       throw new Error('Signal identity has not been initialized.');
     }
-    const localPair = `${localUserId}:${Buffer.from(
-      this.identityKeyPair.pubKey
-    ).toString('base64')}`;
-    const peerPair = `${peerUserId}:${peerIdentityKeyBase64}`;
-    const ordered = [localPair, peerPair].sort().join('|');
-
-    const digest = QuickCrypto.createHash('sha256').update(ordered).digest();
-    const digits: string[] = [];
-    for (let i = 0; i < 12; i += 1) {
-      const val = digest.readUInt16BE((i * 2) % digest.length) % 100000;
-      digits.push(String(val).padStart(5, '0'));
-    }
-    return digits.join(' ');
+    const localIdentityKeyBase64 = Buffer.from(this.identityKeyPair.pubKey).toString('base64');
+    return createPeerVerificationCode(
+      localUserId,
+      localIdentityKeyBase64,
+      peerUserId,
+      peerIdentityKeyBase64
+    );
   }
 
   async revokePeerDevice(peerUserId: string, deviceId = 1): Promise<void> {

@@ -129,6 +129,45 @@ export class PersistentSignalProtocolStore implements StorageType {
     return buf;
   }
 
+  /**
+   * Recovery replacement requires an out-of-band code comparison on both
+   * paired devices. This approval is stored separately from Signal's session
+   * and identity records, and is bound to the exact peer public key.
+   */
+  async approveIdentityExplicitly(encodedAddress: string, publicKey: ArrayBuffer): Promise<void> {
+    const cleanId = encodedAddress.split('.')[0];
+    const service = `${SERVICE_PREFIX}approved-remote.${cleanId}`;
+    const encodedKey = encodeArrayBuffer(publicKey);
+    const existingApproval = await read(service);
+    if (existingApproval && existingApproval !== encodedKey) {
+      throw new Error(`Approved identity changed for ${cleanId}; a new device verification is required.`);
+    }
+
+    // Save the Signal identity first. If it conflicts with an existing key,
+    // fail before writing an approval that could not be used safely.
+    await this.saveIdentity(encodedAddress, publicKey);
+    await write(service, encodedKey);
+  }
+
+  async isExplicitlyApprovedIdentity(encodedAddress: string, publicKey: ArrayBuffer): Promise<boolean> {
+    const cleanId = encodedAddress.split('.')[0];
+    const [approved, storedIdentity] = await Promise.all([
+      read(`${SERVICE_PREFIX}approved-remote.${cleanId}`),
+      read(`${SERVICE_PREFIX}remote.${cleanId}`),
+    ]);
+    const expected = encodeArrayBuffer(publicKey);
+    return approved !== null && approved === storedIdentity && approved === expected;
+  }
+
+  async hasExplicitPeerApproval(encodedAddress: string): Promise<boolean> {
+    const cleanId = encodedAddress.split('.')[0];
+    const [approved, storedIdentity] = await Promise.all([
+      read(`${SERVICE_PREFIX}approved-remote.${cleanId}`),
+      read(`${SERVICE_PREFIX}remote.${cleanId}`),
+    ]);
+    return approved !== null && approved === storedIdentity;
+  }
+
   async loadPreKey(keyId: string | number): Promise<KeyPairType | undefined> {
     const saved = await read(`${SERVICE_PREFIX}prekey.${keyId}`);
     return saved ? deserializeKeyPair(saved) : undefined;

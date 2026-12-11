@@ -1,40 +1,91 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LockShieldIcon } from '../components/icons/VectorIcons';
 import { Palette, Radius, Spacing } from '../theme/tokens';
 
 interface SecurityVerificationModalProps {
   visible: boolean;
-  safetyNumber: string;
-  onClose: () => void;
-  onRevokePeerSession: () => void;
+  verificationCode: string | null;
+  loading: boolean;
+  localApproved: boolean;
+  waitingForPeer: boolean;
+  errorMessage?: string | null;
+  onApprove: () => void;
+  onRetry: () => void;
 }
 
 export const SecurityVerificationModal: React.FC<SecurityVerificationModalProps> = ({
   visible,
-  safetyNumber,
-  onClose,
-  onRevokePeerSession,
+  verificationCode,
+  loading,
+  localApproved,
+  waitingForPeer,
+  errorMessage,
+  onApprove,
+  onRetry,
 }) => {
   return (
-    <Modal transparent visible={visible} animationType="fade" onRequestClose={onClose}>
+    <Modal
+      transparent
+      visible={visible}
+      animationType="fade"
+      onRequestClose={() => undefined}
+      statusBarTranslucent
+    >
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <View style={styles.headerRow}>
             <LockShieldIcon size={22} color={Palette.onlineEmerald} />
-            <Text style={styles.title}>Verify Signal E2EE Safety Number</Text>
+            <Text style={styles.title}>Verify replacement device</Text>
           </View>
+
           <Text style={styles.description}>
-            Compare these 60 digits out-of-band with your partner to verify your X3DH + Double Ratchet identity keys.
+            Compare all 60 digits with the other paired device through a separate trusted channel.
+            This is a Folio Notes verification code, not Signal's official safety-number format.
+            Both devices must approve the same code before messaging is unlocked.
           </Text>
+
           <View style={styles.digitsBox}>
-            <Text style={styles.digitsText}>{safetyNumber}</Text>
+            {loading ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color={Palette.accentCyan} />
+                <Text style={styles.waitingText}>Waiting for the other paired device to publish its identity…</Text>
+              </View>
+            ) : (
+              <Text selectable style={styles.digitsText}>{verificationCode}</Text>
+            )}
           </View>
-          <Pressable onPress={onRevokePeerSession} style={styles.revokeButton}>
-            <Text style={styles.revokeText}>Revoke & Reset Peer Session Keys</Text>
-          </Pressable>
-          <Pressable onPress={onClose} style={styles.closeButton}>
-            <Text style={styles.closeText}>Done</Text>
+
+          {errorMessage ? (
+            <Text accessibilityRole="alert" style={styles.errorText}>{errorMessage}</Text>
+          ) : null}
+
+          {waitingForPeer ? (
+            <Text style={styles.waitingText}>
+              Your approval is saved. Waiting for the other paired device to approve the same code.
+            </Text>
+          ) : (
+            <Text style={styles.waitingText}>
+              Do not approve if even one digit is different. Stop and contact the other user if the codes do not match.
+            </Text>
+          )}
+
+          {errorMessage && loading ? (
+            <Pressable onPress={onRetry} style={styles.retryButton}>
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            onPress={onApprove}
+            disabled={localApproved || loading || !verificationCode}
+            style={[styles.approveButton, (localApproved || loading || !verificationCode) && styles.approveButtonDisabled]}
+            accessibilityRole="button"
+            accessibilityLabel="Approve this replacement device after comparing the code"
+          >
+            <Text style={styles.approveText}>
+              {localApproved ? 'Approval saved' : 'I compared the code — approve'}
+            </Text>
           </Pressable>
         </View>
       </View>
@@ -45,7 +96,7 @@ export const SecurityVerificationModal: React.FC<SecurityVerificationModalProps>
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(4, 6, 11, 0.78)',
+    backgroundColor: 'rgba(4, 6, 11, 0.88)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: Spacing.xl,
@@ -81,6 +132,24 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Palette.glassSubtleBorder,
   },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  retryButton: {
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Palette.glassSubtleBorder,
+    alignItems: 'center',
+  },
+  retryText: {
+    color: Palette.accentCyan,
+    fontWeight: '600',
+    fontSize: 13,
+  },
   digitsText: {
     color: Palette.accentCyan,
     fontFamily: 'monospace',
@@ -89,28 +158,28 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: 'center',
   },
-  revokeButton: {
-    paddingVertical: 12,
-    borderRadius: Radius.md,
-    backgroundColor: 'rgba(244, 63, 94, 0.14)',
-    borderWidth: 1,
-    borderColor: Palette.dangerRose,
-    alignItems: 'center',
+  waitingText: {
+    color: Palette.textSecondary,
+    fontSize: 12,
+    lineHeight: 18,
   },
-  revokeText: {
+  errorText: {
     color: Palette.dangerRose,
-    fontWeight: '600',
-    fontSize: 13,
+    fontSize: 12,
+    lineHeight: 17,
   },
-  closeButton: {
-    paddingVertical: 12,
+  approveButton: {
+    paddingVertical: 13,
     borderRadius: Radius.md,
-    backgroundColor: Palette.glassFillElevated,
+    backgroundColor: Palette.accentCyan,
     alignItems: 'center',
   },
-  closeText: {
-    color: Palette.textPrimary,
-    fontWeight: '600',
-    fontSize: 14,
+  approveButtonDisabled: {
+    opacity: 0.55,
+  },
+  approveText: {
+    color: Palette.obsidianBg,
+    fontWeight: '700',
+    fontSize: 13,
   },
 });

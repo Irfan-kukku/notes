@@ -10,7 +10,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http';
-import { setAuthorizedDeviceClaim } from '../../lib/firebase';
+import { withAuthorizedDeviceClaim } from '../../lib/firebase';
 import { enforceCreateCooldown } from '../../lib/rateLimit';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -34,58 +34,58 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       throw new HttpError(409, 'This Folio Notes pair is already configured.');
     }
 
-    // Add/refresh the claim before committing the pairing document. If the
-    // transaction loses a race, this claim alone grants no Firestore access.
-    await setAuthorizedDeviceClaim(auth, uid, deviceId);
+    const payload = await withAuthorizedDeviceClaim(auth, uid, deviceId, async () => {
+      let createdCode: string | null = null;
+      let roomId = '';
 
-    let createdCode: string | null = null;
-    let roomId = '';
+      // Use the code as the pairing document ID. The transaction makes code
+      // uniqueness atomic rather than relying on a separate query.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const candidate = makeCode();
+        const pairingRef = db.collection('pairings').doc(candidate);
+        const candidateRoomId = `pair_${candidate}`;
 
-    // Use the code as the pairing document ID. The transaction makes code
-    // uniqueness atomic rather than relying on a separate query.
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const candidate = makeCode();
-      const pairingRef = db.collection('pairings').doc(candidate);
-      const candidateRoomId = `pair_${candidate}`;
+        const created = await db.runTransaction(async (transaction) => {
+          const config = await transaction.get(configRef);
+          if (config.exists) {
+            throw new HttpError(409, 'This Folio Notes pair is already configured.');
+          }
 
-      const created = await db.runTransaction(async (transaction) => {
-        const config = await transaction.get(configRef);
-        if (config.exists) {
-          throw new HttpError(409, 'This Folio Notes pair is already configured.');
-        }
+          const existingPairing = await transaction.get(pairingRef);
+          if (existingPairing.exists) return false;
 
-        const existingPairing = await transaction.get(pairingRef);
-        if (existingPairing.exists) return false;
-
-        transaction.create(pairingRef, {
-          hostUid: uid,
-          hostDeviceId: deviceId,
-          code: candidate,
-          roomId: candidateRoomId,
-          status: 'waiting',
-          createdAt: FieldValue.serverTimestamp(),
-          expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+          transaction.create(pairingRef, {
+            hostUid: uid,
+            hostDeviceId: deviceId,
+            code: candidate,
+            roomId: candidateRoomId,
+            status: 'waiting',
+            createdAt: FieldValue.serverTimestamp(),
+            expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+          });
+          return true;
         });
-        return true;
-      });
 
-      if (created) {
-        createdCode = candidate;
-        roomId = candidateRoomId;
-        break;
+        if (created) {
+          createdCode = candidate;
+          roomId = candidateRoomId;
+          break;
+        }
       }
-    }
 
-    if (!createdCode) {
-      throw new HttpError(503, 'Could not reserve a pairing code. Please try again.');
-    }
+      if (!createdCode) {
+        throw new HttpError(503, 'Could not reserve a pairing code. Please try again.');
+      }
 
-    return res.status(200).json({
-      pairingId: createdCode,
-      code: createdCode,
-      roomId,
-      status: 'waiting',
+      return {
+        pairingId: createdCode,
+        code: createdCode,
+        roomId,
+        status: 'waiting',
+      };
     });
+
+    return res.status(200).json(payload);
   } catch (error) {
     return sendApiError(res, error);
   }

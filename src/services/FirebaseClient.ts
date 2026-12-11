@@ -4,6 +4,21 @@ import messaging from '@react-native-firebase/messaging';
 import { StickmanPose } from '../types';
 import { PublicPreKeyBundleDTO } from '../crypto/SignalE2EEEngine';
 
+export interface DeviceRecoveryState {
+  status: 'verification-required';
+  replacedUid: string;
+  replacementUid: string;
+}
+
+export interface DeviceVerificationApproval {
+  uid: string;
+  peerUid: string;
+  localIdentityKeyFingerprint: string;
+  peerIdentityKeyFingerprint: string;
+  verificationCodeFingerprint: string;
+  approved: true;
+}
+
 export class FirebaseClient {
   static get currentUserId(): string | null {
     return auth().currentUser?.uid ?? null;
@@ -47,6 +62,104 @@ export class FirebaseClient {
     const peer = config.members.find((member) => member !== uid);
     if (!peer) throw new Error('Private pair peer is unavailable.');
     return peer;
+  }
+
+  static subscribeToDeviceRecoveryState(
+    roomId: string,
+    onVerificationRequired: () => void,
+    onError?: (error: Error) => void
+  ): () => void {
+    let lastMarkerKey: string | null = null;
+    return firestore().doc(`conversations/${roomId}`).onSnapshot(
+      (snapshot) => {
+        const marker = snapshot.data()?.deviceRecovery as Record<string, unknown> | undefined;
+        if (
+          marker?.status === 'verification-required' &&
+          typeof marker.replacedUid === 'string' &&
+          typeof marker.replacementUid === 'string'
+        ) {
+          const markerKey = `${marker.replacedUid}:${marker.replacementUid}`;
+          if (markerKey !== lastMarkerKey) {
+            lastMarkerKey = markerKey;
+            onVerificationRequired();
+          }
+        }
+      },
+      (error) => onError?.(error)
+    );
+  }
+
+  static async getDeviceRecoveryState(roomId: string): Promise<DeviceRecoveryState | null> {
+    const config = await this.getPrivatePairConfig();
+    if (config.roomId !== roomId) throw new Error('The configured private-pair room does not match.');
+    const snapshot = await firestore().doc(`conversations/${roomId}`).get();
+    if (!snapshot.exists) throw new Error('Private-pair conversation is unavailable.');
+    const marker = snapshot.data()?.deviceRecovery as Record<string, unknown> | undefined;
+    if (!marker || marker.status !== 'verification-required') return null;
+    if (
+      typeof marker.replacedUid !== 'string' ||
+      typeof marker.replacementUid !== 'string' ||
+      !config.members.includes(marker.replacementUid) ||
+      config.members.includes(marker.replacedUid) ||
+      marker.replacedUid === marker.replacementUid
+    ) {
+      throw new Error('The replacement-device verification record is invalid.');
+    }
+    return {
+      status: 'verification-required',
+      replacedUid: marker.replacedUid,
+      replacementUid: marker.replacementUid,
+    };
+  }
+
+  static async saveDeviceVerificationApproval(
+    roomId: string,
+    approval: DeviceVerificationApproval
+  ): Promise<void> {
+    const uid = this.currentUserId;
+    if (!uid || approval.uid !== uid) throw new Error('Authentication is required to approve this device.');
+    const config = await this.getPrivatePairConfig();
+    const peerUid = config.members.find((member) => member !== uid);
+    if (!peerUid || approval.peerUid !== peerUid) throw new Error('The verification peer does not match the private pair.');
+    const recovery = await this.getDeviceRecoveryState(roomId);
+    if (!recovery || !config.members.includes(uid)) {
+      throw new Error('This room does not have an active replacement verification.');
+    }
+    const fingerprints = [
+      approval.localIdentityKeyFingerprint,
+      approval.peerIdentityKeyFingerprint,
+      approval.verificationCodeFingerprint,
+    ];
+    if (
+      approval.approved !== true ||
+      fingerprints.some((value) => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))
+    ) {
+      throw new Error('The device verification approval is invalid.');
+    }
+    await firestore().doc(`conversations/${roomId}/deviceVerifications/${uid}`).set({
+      ...approval,
+      updatedAt: firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  static async getDeviceVerificationApproval(
+    roomId: string,
+    uid: string
+  ): Promise<DeviceVerificationApproval | null> {
+    const snapshot = await firestore().doc(`conversations/${roomId}/deviceVerifications/${uid}`).get();
+    return snapshot.exists ? snapshot.data() as DeviceVerificationApproval : null;
+  }
+
+  static subscribeToDeviceVerificationApproval(
+    roomId: string,
+    uid: string,
+    onChange: () => void,
+    onError?: (error: Error) => void
+  ): () => void {
+    return firestore().doc(`conversations/${roomId}/deviceVerifications/${uid}`).onSnapshot(
+      () => onChange(),
+      (error) => onError?.(error)
+    );
   }
 
   static async publishPreKeyBundle(roomId: string, bundle: PublicPreKeyBundleDTO): Promise<void> {

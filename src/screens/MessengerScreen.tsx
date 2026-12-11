@@ -28,10 +28,12 @@ import { GlassComposer } from '../components/chat/GlassComposer';
 import { MessageBubble } from '../components/chat/MessageBubble';
 import { MessageContextSheet } from '../components/chat/MessageContextSheet';
 import { SnapViewerModal } from '../components/chat/SnapViewerModal';
+import { SecurityVerificationModal } from './SecurityVerificationModal';
 import { CameraFilterModal, SnapCaptureKind } from '../components/camera/CameraFilterModal';
 import { VaultStorage } from '../security/VaultStorage';
 import { Palette, Radius, Spacing } from '../theme/tokens';
 import { MessagingService } from '../services/MessagingService';
+import type { PeerVerificationInfo } from '../services/MessagingService';
 import { FirebaseClient } from '../services/FirebaseClient';
 import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
 import { MessageCache } from '../services/MessageCache';
@@ -54,7 +56,12 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   const [localPose, setLocalPose] = useState<StickmanPose>('idle');
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const signalEngine = useMemo(() => new SignalE2EEEngine(), []);
+  const signalEngine = useMemo(() => {
+    const engine = new SignalE2EEEngine();
+    // Fail closed until the room's recovery marker has been checked.
+    engine.setExplicitPeerVerificationRequired(true);
+    return engine;
+  }, []);
   const messaging = useMemo(() => new MessagingService(roomId, signalEngine), [roomId, signalEngine]);
   const messageCache = useMemo(() => new MessageCache(vaultMasterKey, roomId), [vaultMasterKey, roomId]);
   const localUid = FirebaseClient.currentUserId;
@@ -74,6 +81,12 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
   const messagesRef = useRef<ChatMessage[]>([]);
   const [cameraModalVisible, setCameraModalVisible] = useState(false);
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
+  const [deviceVerificationInfo, setDeviceVerificationInfo] = useState<PeerVerificationInfo | null>(null);
+  const [deviceVerificationVisible, setDeviceVerificationVisible] = useState(false);
+  const [deviceVerificationApproved, setDeviceVerificationApproved] = useState(false);
+  const [deviceVerificationWaiting, setDeviceVerificationWaiting] = useState(false);
+  const [deviceVerificationError, setDeviceVerificationError] = useState<string | null>(null);
+  const retryDeviceVerificationRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     // Restore locally decrypted history immediately; Firestore's Signal
@@ -86,7 +99,106 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     }
 
     let unsubscribe: (() => void) | undefined;
+    let unsubscribeVerification: (() => void) | undefined;
+    let unsubscribeRecovery: (() => void) | undefined;
+    let unsubscribeMessages: (() => void) | undefined;
+    let unsubscribePresence: (() => void) | undefined;
+    let messagesListenerStarted = false;
+    let recoveryObserved = false;
+    let recoveryKey: string | null = null;
     let cancelled = false;
+
+    const startMessageListener = () => {
+      if (messagesListenerStarted || cancelled) return;
+      messagesListenerStarted = true;
+      unsubscribeMessages = messaging.subscribeToEncryptedMessages(
+        (message) => setMessages((prev) => {
+          const existing = prev.find((item) => item.id === message.id);
+          const next = existing
+            ? prev.map((item) => item.id === message.id
+              ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
+              : item)
+            : [...prev, message];
+          next.sort((a, b) => b.createdAt - a.createdAt);
+          try {
+            messageCache.save(next);
+          } catch (error) {
+            console.warn('Could not cache history', error);
+          }
+          return next;
+        }),
+        (error) => {
+          setConnectionState('error');
+          setConnectionError(error.message);
+        }
+      );
+    };
+
+    const startRecoveryVerification = async () => {
+      const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
+      if (!recoveryState || cancelled) return;
+      const nextRecoveryKey = `${recoveryState.replacedUid}:${recoveryState.replacementUid}`;
+      if (recoveryKey === nextRecoveryKey) return;
+      recoveryKey = nextRecoveryKey;
+
+      // A room metadata update can happen while this screen is already open.
+      // Lock Signal before any new session or incoming message can be trusted.
+      signalEngine.setExplicitPeerVerificationRequired(true);
+      messaging.resetOutgoingSessionReadiness();
+      recoveryObserved = true;
+
+      unsubscribeVerification?.();
+      unsubscribeVerification = undefined;
+      setDeviceVerificationInfo(null);
+      setDeviceVerificationApproved(false);
+      setDeviceVerificationWaiting(false);
+      setDeviceVerificationError(null);
+      setDeviceVerificationVisible(true);
+
+      const info = await messaging.getPeerVerificationInfo();
+      if (cancelled) return;
+      setDeviceVerificationInfo(info);
+
+      const alreadyVerified = await messaging.activatePeerVerification(info);
+      if (cancelled) return;
+      if (alreadyVerified) {
+        setDeviceVerificationApproved(true);
+        setDeviceVerificationVisible(false);
+        startMessageListener();
+        void messaging.ensureOutgoingSessionReady().catch((error) =>
+          setConnectionError(error instanceof Error ? error.message : String(error))
+        );
+        return;
+      }
+
+      unsubscribeVerification = messaging.subscribeForPeerVerification(
+        info,
+        () => {
+          if (cancelled) return;
+          setDeviceVerificationApproved(true);
+          setDeviceVerificationWaiting(false);
+          setDeviceVerificationVisible(false);
+          setDeviceVerificationError(null);
+          startMessageListener();
+          void messaging.ensureOutgoingSessionReady().catch((error) =>
+            setConnectionError(error instanceof Error ? error.message : String(error))
+          );
+        },
+        (error) => setDeviceVerificationError(error.message)
+      );
+    };
+
+    retryDeviceVerificationRef.current = () => {
+      recoveryKey = null;
+      setDeviceVerificationError(null);
+      setDeviceVerificationInfo(null);
+      void startRecoveryVerification().catch((error) => {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setDeviceVerificationError(message);
+        setConnectionError(message);
+      });
+    };
 
     (async () => {
       try {
@@ -95,14 +207,9 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
           throw new Error('Folio Notes is not signed in on this device.');
         }
 
-        // Publish our bundle, then subscribe without waiting for the peer bundle.
         await messaging.prepareRoomAndPublishBundle();
         if (cancelled) return;
 
-        // Outgoing session setup runs independently. Only sending waits for it.
-        void messaging.ensureOutgoingSessionReady().catch((error) =>
-          console.warn('Outgoing secure session is not ready yet', error)
-        );
         void messaging.cleanupExpiredSnapAttachments().catch((error) =>
           console.warn('Could not clean expired Snap uploads', error)
         );
@@ -110,49 +217,67 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
         setConnectionState('connected');
         setConnectionError(null);
 
-        const unsubscribeMessages = messaging.subscribeToEncryptedMessages(
-          (message) => setMessages((prev) => {
-            const existing = prev.find((item) => item.id === message.id);
-            const next = existing
-              ? prev.map((item) => item.id === message.id
-                ? { ...item, ...message, snapEvents: existing.snapEvents ?? [] }
-                : item)
-              : [...prev, message];
-            next.sort((a, b) => b.createdAt - a.createdAt);
-            try {
-              messageCache.save(next);
-            } catch (error) {
-              console.warn('Could not cache history', error);
-            }
-            return next;
-          }),
-          (error) => {
-            setConnectionState('error');
-            setConnectionError(error.message);
-          }
-        );
-
-        const unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
+        unsubscribePresence = FirebaseClient.subscribeToPeerPresence(
           roomId,
           (pose) => setPeerPose(pose),
           (error) => setConnectionError(error.message)
         );
 
+        unsubscribeRecovery = FirebaseClient.subscribeToDeviceRecoveryState(
+          roomId,
+          () => {
+            // Lock synchronously on the Firestore notification; the verified
+            // metadata read below supplies the exact replacement identifiers.
+            signalEngine.setExplicitPeerVerificationRequired(true);
+            messaging.resetOutgoingSessionReadiness();
+            recoveryObserved = true;
+            void startRecoveryVerification().catch((error) => {
+              if (cancelled) return;
+              const message = error instanceof Error ? error.message : String(error);
+              setDeviceVerificationError(message);
+              setConnectionError(message);
+            });
+          },
+          (error) => setConnectionError(error.message)
+        );
+
+        // The listener's initial snapshot and this read cover both startup
+        // recovery and a recovery update racing with screen initialization.
+        const recoveryState = await FirebaseClient.getDeviceRecoveryState(roomId);
+        if (cancelled) return;
+        if (recoveryState) {
+          await startRecoveryVerification();
+        } else if (!recoveryObserved) {
+          signalEngine.setExplicitPeerVerificationRequired(false);
+          startMessageListener();
+          void messaging.ensureOutgoingSessionReady().catch((error) =>
+            console.warn('Outgoing secure session is not ready yet', error)
+          );
+        }
+
         unsubscribe = () => {
-          unsubscribeMessages();
-          unsubscribePresence();
+          unsubscribeMessages?.();
+          unsubscribePresence?.();
+          unsubscribeVerification?.();
+          unsubscribeRecovery?.();
           void FirebaseClient.updatePresencePose(roomId, 'offline');
         };
       } catch (error) {
         if (cancelled) return;
         setConnectionState('error');
-        setConnectionError(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        setConnectionError(message);
+        setDeviceVerificationError(message);
       }
     })();
 
     return () => {
       cancelled = true;
       unsubscribe?.();
+      unsubscribeMessages?.();
+      unsubscribePresence?.();
+      unsubscribeVerification?.();
+      unsubscribeRecovery?.();
     };
   }, [messaging, messageCache, roomId]);
 
@@ -266,6 +391,26 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
     }
     return () => subscription?.remove();
   }, [activeSnapMessage?.id, messaging]);
+
+  const handleApproveReplacementDevice = async () => {
+    if (!deviceVerificationInfo || deviceVerificationApproved || deviceVerificationWaiting) return;
+    try {
+      setDeviceVerificationError(null);
+      const verified = await messaging.approvePeerVerification(deviceVerificationInfo);
+      if (verified) {
+        setDeviceVerificationApproved(true);
+        setDeviceVerificationVisible(false);
+        void messaging.ensureOutgoingSessionReady().catch((error) =>
+          setConnectionError(error instanceof Error ? error.message : String(error))
+        );
+      } else {
+        setDeviceVerificationApproved(true);
+        setDeviceVerificationWaiting(true);
+      }
+    } catch (error) {
+      setDeviceVerificationError(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   const sendEncryptedContent = async (content: ChatMessage['content']): Promise<string> => {
     try {
@@ -526,7 +671,9 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
                 ]}
               />
               <Text style={styles.statusLabel}>
-                {peerPose === 'typing'
+                {deviceVerificationVisible
+                  ? 'Verify replacement device'
+                  : peerPose === 'typing'
                   ? 'typing...'
                   : peerPose === 'selfie'
                   ? 'capturing snap...'
@@ -682,6 +829,17 @@ export const MessengerScreen: React.FC<MessengerScreenProps> = ({
             };
             void sendEncryptedContent(reply.content).catch(() => undefined);
           }}
+        />
+
+        <SecurityVerificationModal
+          visible={deviceVerificationVisible}
+          verificationCode={deviceVerificationInfo?.verificationCode ?? null}
+          loading={!deviceVerificationInfo}
+          localApproved={deviceVerificationApproved}
+          waitingForPeer={deviceVerificationWaiting}
+          errorMessage={deviceVerificationError}
+          onApprove={() => void handleApproveReplacementDevice()}
+          onRetry={() => retryDeviceVerificationRef.current()}
         />
 
         <CameraFilterModal
