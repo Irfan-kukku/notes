@@ -2,8 +2,20 @@ import firestore from '@react-native-firebase/firestore';
 import RNFS from 'react-native-fs';
 import { SignalE2EEEngine } from '../crypto/SignalE2EEEngine';
 import { MediaCipher } from '../crypto/MediaCipher';
-import { FirebaseClient } from './FirebaseClient';
+import { DeviceVerificationApproval, FirebaseClient } from './FirebaseClient';
+import {
+  fingerprintIdentityKey,
+  fingerprintVerificationCode,
+} from '../crypto/PeerVerification';
 import { DecryptedMessageContent, DeliveryStatus, EncryptedMediaDescriptor, SnapEvent, SnapEventType, SnapLifecycleState } from '../types';
+
+export interface PeerVerificationInfo {
+  localUid: string;
+  peerUid: string;
+  peerIdentityKeyBase64: string;
+  verificationCode: string;
+  approval: Omit<DeviceVerificationApproval, 'approved'>;
+}
 
 export class MessagingService {
   private localBundlePublished: Promise<void> | null = null;
@@ -38,6 +50,106 @@ export class MessagingService {
       });
     }
     return this.localBundlePublished;
+  }
+
+  async getPeerVerificationInfo(): Promise<PeerVerificationInfo> {
+    await this.publishLocalPreKeyBundle();
+    const localUid = FirebaseClient.currentUserId;
+    if (!localUid) throw new Error('Authentication required.');
+    const peerUid = await FirebaseClient.getPeerUid();
+    const localBundle = await this.signalEngine.initializeDeviceIdentity(localUid);
+    let peerBundle: Awaited<ReturnType<typeof FirebaseClient.getPeerPreKeyBundle>> | null = null;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      try {
+        peerBundle = await FirebaseClient.getPeerPreKeyBundle(this.roomId, peerUid);
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 39) await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    }
+    if (!peerBundle) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('The other paired device has not published its identity yet.');
+    }
+
+    const verificationCode = this.signalEngine.generateSafetyNumber(
+      localUid,
+      peerUid,
+      peerBundle.identityKeyBase64
+    );
+    return {
+      localUid,
+      peerUid,
+      peerIdentityKeyBase64: peerBundle.identityKeyBase64,
+      verificationCode,
+      approval: {
+        uid: localUid,
+        peerUid,
+        localIdentityKeyFingerprint: fingerprintIdentityKey(localBundle.identityKeyBase64),
+        peerIdentityKeyFingerprint: fingerprintIdentityKey(peerBundle.identityKeyBase64),
+        verificationCodeFingerprint: fingerprintVerificationCode(verificationCode),
+      },
+    };
+  }
+
+  async activatePeerVerification(info: PeerVerificationInfo): Promise<boolean> {
+    const [localApproval, peerApproval] = await Promise.all([
+      FirebaseClient.getDeviceVerificationApproval(this.roomId, info.localUid),
+      FirebaseClient.getDeviceVerificationApproval(this.roomId, info.peerUid),
+    ]);
+    if (!localApproval || !peerApproval) return false;
+
+    const reciprocalApprovalsMatch =
+      localApproval.approved === true &&
+      peerApproval.approved === true &&
+      localApproval.uid === info.localUid &&
+      localApproval.peerUid === info.peerUid &&
+      peerApproval.uid === info.peerUid &&
+      peerApproval.peerUid === info.localUid &&
+      localApproval.localIdentityKeyFingerprint === info.approval.localIdentityKeyFingerprint &&
+      localApproval.peerIdentityKeyFingerprint === info.approval.peerIdentityKeyFingerprint &&
+      peerApproval.localIdentityKeyFingerprint === info.approval.peerIdentityKeyFingerprint &&
+      peerApproval.peerIdentityKeyFingerprint === info.approval.localIdentityKeyFingerprint &&
+      localApproval.verificationCodeFingerprint === info.approval.verificationCodeFingerprint &&
+      peerApproval.verificationCodeFingerprint === info.approval.verificationCodeFingerprint;
+
+    if (!reciprocalApprovalsMatch) return false;
+
+    // Trust only the exact public key that both devices approved. This adds a
+    // separate trust record; it does not remove or replace any older session.
+    await this.signalEngine.approvePeerIdentity(info.peerUid, info.peerIdentityKeyBase64);
+    return true;
+  }
+
+  async approvePeerVerification(info: PeerVerificationInfo): Promise<boolean> {
+    await FirebaseClient.saveDeviceVerificationApproval(this.roomId, {
+      ...info.approval,
+      approved: true,
+    });
+    return this.activatePeerVerification(info);
+  }
+
+  subscribeForPeerVerification(
+    info: PeerVerificationInfo,
+    onVerified: () => void,
+    onError?: (error: Error) => void
+  ): () => void {
+    return FirebaseClient.subscribeToDeviceVerificationApproval(
+      this.roomId,
+      info.peerUid,
+      () => {
+        void this.activatePeerVerification(info)
+          .then((verified) => {
+            if (verified) onVerified();
+          })
+          .catch((error) => onError?.(error instanceof Error ? error : new Error(String(error))));
+      },
+      onError
+    );
   }
 
   /**
