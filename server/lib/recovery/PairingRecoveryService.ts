@@ -269,7 +269,14 @@ export class PairingRecoveryService {
         recoveredAt: Timestamp.fromMillis(now), recoveryBackupId: backupRef.id,
       });
       transaction.update(conversationRef, {
-        participants: nextMembers, authorizedDevices: nextAuthorizedDevices,
+        participants: nextMembers,
+        authorizedDevices: nextAuthorizedDevices,
+        deviceRecovery: {
+          status: 'verification-required',
+          replacedUid: input.replacedUid,
+          replacementUid: input.newUid,
+          createdAt: Timestamp.fromMillis(now),
+        },
       });
       transaction.update(challengeRef, {
         consumed: true, consumedAt: Timestamp.fromMillis(now), backupId: backupRef.id,
