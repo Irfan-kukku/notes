@@ -152,6 +152,12 @@ export class MessagingService {
     );
   }
 
+  resetOutgoingSessionReadiness(): void {
+    // A recovery rebind changes the peer UID. Forget only the in-memory
+    // readiness promise; keep every persisted Signal session and identity.
+    this.sessionReadyPromise = null;
+  }
+
   /**
    * Builds the outgoing Signal session in the background. The chat listener
    * does not wait for this; only an outgoing send waits for session readiness.
