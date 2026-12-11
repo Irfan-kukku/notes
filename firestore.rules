@@ -70,7 +70,8 @@ service cloud.firestore {
         request.resource.data.authorizedDevices[request.auth.uid] == request.auth.token.deviceId;
       allow update: if isAuthorizedParticipant(roomId) &&
         request.resource.data.participants == resource.data.participants &&
-        request.resource.data.authorizedDevices == resource.data.authorizedDevices;
+        request.resource.data.authorizedDevices == resource.data.authorizedDevices &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deviceRecovery']);
 
       match /preKeyBundles/{deviceId} {
         allow read: if isAuthorizedParticipant(roomId);
