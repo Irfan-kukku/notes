@@ -1,24 +1,28 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LockShieldIcon } from '../components/icons/VectorIcons';
 import { Palette, Radius, Spacing } from '../theme/tokens';
 
 interface SecurityVerificationModalProps {
   visible: boolean;
-  verificationCode: string;
+  verificationCode: string | null;
+  loading: boolean;
   localApproved: boolean;
   waitingForPeer: boolean;
   errorMessage?: string | null;
   onApprove: () => void;
+  onRetry: () => void;
 }
 
 export const SecurityVerificationModal: React.FC<SecurityVerificationModalProps> = ({
   visible,
   verificationCode,
+  loading,
   localApproved,
   waitingForPeer,
   errorMessage,
   onApprove,
+  onRetry,
 }) => {
   return (
     <Modal
@@ -42,7 +46,14 @@ export const SecurityVerificationModal: React.FC<SecurityVerificationModalProps>
           </Text>
 
           <View style={styles.digitsBox}>
-            <Text selectable style={styles.digitsText}>{verificationCode}</Text>
+            {loading ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color={Palette.accentCyan} />
+                <Text style={styles.waitingText}>Waiting for the other paired device to publish its identity…</Text>
+              </View>
+            ) : (
+              <Text selectable style={styles.digitsText}>{verificationCode}</Text>
+            )}
           </View>
 
           {errorMessage ? (
@@ -59,10 +70,16 @@ export const SecurityVerificationModal: React.FC<SecurityVerificationModalProps>
             </Text>
           )}
 
+          {errorMessage && loading ? (
+            <Pressable onPress={onRetry} style={styles.retryButton}>
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
+          ) : null}
+
           <Pressable
             onPress={onApprove}
-            disabled={localApproved}
-            style={[styles.approveButton, localApproved && styles.approveButtonDisabled]}
+            disabled={localApproved || loading || !verificationCode}
+            style={[styles.approveButton, (localApproved || loading || !verificationCode) && styles.approveButtonDisabled]}
             accessibilityRole="button"
             accessibilityLabel="Approve this replacement device after comparing the code"
           >
@@ -114,6 +131,24 @@ const styles = StyleSheet.create({
     borderRadius: Radius.md,
     borderWidth: 1,
     borderColor: Palette.glassSubtleBorder,
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  retryButton: {
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Palette.glassSubtleBorder,
+    alignItems: 'center',
+  },
+  retryText: {
+    color: Palette.accentCyan,
+    fontWeight: '600',
+    fontSize: 13,
   },
   digitsText: {
     color: Palette.accentCyan,
