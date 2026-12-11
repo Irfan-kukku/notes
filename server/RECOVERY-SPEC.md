@@ -1,6 +1,6 @@
 # Room-Preserving Pairing Recovery Specification (v2)
 
-**Status:** Design specification only. Not implemented or approved for production use.  
+**Status:** Branch implementation and tests in progress. Not approved for production use.  
 **Target branch:** `fix/safe-pairing-recovery`
 
 ## 1. Non-negotiable invariants
@@ -44,6 +44,21 @@ Create a backup containing the complete config and conversation top-level metada
 
 Only after Firestore commits, add `deviceId: newDeviceId` to the new UID and remove only `deviceId` from the replaced UID. Preserve unrelated custom claims. Never modify the survivor's claims. A claim failure is partial success, not a Firestore rollback. Persist retry state in the backup and make claim reconciliation retryable without replaying the membership transaction.
 
-## 6. Privacy and release gate
+## 6. Replacement-device identity verification
 
-Never log secrets, authorization headers, raw IPs, UIDs, device IDs, pairing codes, challenge tokens, or config contents. Tests must run only against Firebase emulators. No production deployment or live recovery without explicit approval after full tests and security review.
+A successful v1 room rebind adds a top-level `deviceRecovery` marker to the existing conversation metadata with status `verification-required`, the replaced UID, and the replacement UID. The marker is written in the same Admin SDK transaction as the membership/device-map rebind. It does not modify message subcollections or the clients' local vault/cache/Signal stores.
+
+Before the replacement relationship is used for messaging:
+
+1. Both paired clients publish their current public Signal identity-key bundles under their current Firebase UIDs.
+2. Both clients independently derive the same Folio Notes 60-digit verification code from the two UIDs and public identity keys. It is an app-specific out-of-band comparison code, **not Signal's official safety-number format**.
+3. Each user must compare the complete code with the other device through a separate trusted channel and explicitly approve it in the app.
+4. Each client writes an approval record only for its own authenticated UID. Firestore rules prevent a client from writing the other member's approval.
+5. The client accepts the replacement identity only when both reciprocal approvals refer to the same pair of identity-key fingerprints and the same code fingerprint.
+6. Signal trust is persisted separately and bound to the exact approved peer key. Message encryption/decryption remains blocked until the peer key is approved. Firestore message creation also checks the two reciprocal approvals while the recovery marker is active.
+
+The old UID's Signal identity and session records are not deleted. The existing conversation room, encrypted message documents, local MessageCache, VaultStorage, and vault master key are not reset or rewritten. A replacement device that lost its local Signal keys cannot decrypt historical Double Ratchet ciphertext merely by being re-paired; it must not be promised automatic recovery of that old history.
+
+## 7. Privacy and release gate
+
+Never log secrets, authorization headers, raw IPs, UIDs, device IDs, pairing codes, challenge tokens, or config contents. Tests must run only against Firebase emulators. No production deployment or live recovery without explicit approval after full tests and independent security review. Both-devices-lost recovery remains disabled pending a separately designed offline recovery-key protocol.
