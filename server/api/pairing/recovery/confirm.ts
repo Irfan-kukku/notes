@@ -1,62 +1,52 @@
 import {
-  type ApiRequest,
-  type ApiResponse,
-  readJsonBody,
-  requirePost,
+  type ApiRequest, type ApiResponse, readJsonBody, requirePost,
 } from '../../../lib/http';
 import {
   createRecoveryService,
   recoverySecretFromAuthorization,
+  survivingDeviceTokenFromAuthorization,
+  requireHttpsWithoutQuery,
   sendRecoveryApiError,
   trustedClientIp,
 } from '../../../lib/recovery/recoveryApi';
 
-const EXPECTED_FIELDS = ['challengeId', 'challengeToken', 'configFingerprint'];
+const EXPECTED_FIELDS = ['challengeId', 'challengeToken', 'configFingerprint', 'newDeviceId', 'newUid', 'replacedUid'];
 
-export default async function handler(
-  req: ApiRequest,
-  res: ApiResponse
-): Promise<ApiResponse | void> {
+export default async function handler(req: ApiRequest, res: ApiResponse): Promise<ApiResponse | void> {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-
   if (!requirePost(req, res)) return;
-
   try {
+    requireHttpsWithoutQuery(req);
     const suppliedSecret = recoverySecretFromAuthorization(req);
+    const idToken = survivingDeviceTokenFromAuthorization(req);
     const clientIp = trustedClientIp(req);
     const body = readJsonBody(req);
-
     const fields = Object.keys(body).sort();
-    if (
-      fields.length !== EXPECTED_FIELDS.length ||
-      fields.some((field, index) => field !== [...EXPECTED_FIELDS].sort()[index])
-    ) {
+    const expected = [...EXPECTED_FIELDS].sort();
+    if (fields.length !== expected.length || fields.some((field, index) => field !== expected[index])) {
       return res.status(400).json({ error: 'Invalid recovery request.' });
     }
-
-    if (
-      typeof body.challengeId !== 'string' ||
-      typeof body.challengeToken !== 'string' ||
-      typeof body.configFingerprint !== 'string'
-    ) {
+    if (EXPECTED_FIELDS.some((field) => typeof body[field] !== 'string')) {
       return res.status(400).json({ error: 'Invalid recovery request.' });
     }
-
     const result = await createRecoveryService().confirm({
-      suppliedSecret,
-      clientIp,
-      challengeId: body.challengeId,
-      challengeToken: body.challengeToken,
-      expectedFingerprint: body.configFingerprint,
+      suppliedSecret, idToken, clientIp,
+      challengeId: body.challengeId as string,
+      challengeToken: body.challengeToken as string,
+      expectedFingerprint: body.configFingerprint as string,
+      replacedUid: body.replacedUid as string,
+      newUid: body.newUid as string,
+      newDeviceId: body.newDeviceId as string,
     });
-
-    // The reset is already committed even when a legacy custom-claim cleanup
-    // fails. Report that state without exposing any former member identifiers.
     return res.status(200).json({
-      success: true,
-      claimsCleanup: result.claimsCleanup,
+      success: result.success,
+      backupId: result.backupId,
+      roomId: result.roomId,
+      firestoreUpdated: result.firestoreUpdated,
+      claimsReconciled: result.claimsReconciled,
+      failedClaimCount: result.failedClaimCount,
     });
   } catch (error) {
     return sendRecoveryApiError(res, error);
