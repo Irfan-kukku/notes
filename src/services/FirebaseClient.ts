@@ -64,6 +64,20 @@ export class FirebaseClient {
     return peer;
   }
 
+  static subscribeToDeviceRecoveryState(
+    roomId: string,
+    onVerificationRequired: () => void,
+    onError?: (error: Error) => void
+  ): () => void {
+    return firestore().doc(`conversations/${roomId}`).onSnapshot(
+      (snapshot) => {
+        const marker = snapshot.data()?.deviceRecovery as Record<string, unknown> | undefined;
+        if (marker?.status === 'verification-required') onVerificationRequired();
+      },
+      (error) => onError?.(error)
+    );
+  }
+
   static async getDeviceRecoveryState(roomId: string): Promise<DeviceRecoveryState | null> {
     const config = await this.getPrivatePairConfig();
     if (config.roomId !== roomId) throw new Error('The configured private-pair room does not match.');
@@ -97,8 +111,7 @@ export class FirebaseClient {
     const peerUid = config.members.find((member) => member !== uid);
     if (!peerUid || approval.peerUid !== peerUid) throw new Error('The verification peer does not match the private pair.');
     const recovery = await this.getDeviceRecoveryState(roomId);
-    if (!recovery || ![recovery.replacementUid, recovery.replacedUid].includes(uid) &&
-        !config.members.includes(uid)) {
+    if (!recovery || !config.members.includes(uid)) {
       throw new Error('This room does not have an active replacement verification.');
     }
     const fingerprints = [
