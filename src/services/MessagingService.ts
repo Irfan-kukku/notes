@@ -170,6 +170,14 @@ export class MessagingService {
               await this.signalEngine.establishSessionWithPeer(bundle);
               return;
             } catch (error) {
+              // Identity approval is a user action, not a transient network
+              // failure. Fail immediately instead of retrying for two minutes.
+              if (
+                error instanceof Error &&
+                /has not been approved|Messaging is locked|Peer identity changed/i.test(error.message)
+              ) {
+                throw error;
+              }
               lastError = error;
               if (attempt === 39) break;
               await new Promise((resolve) => setTimeout(resolve, 3000));
