@@ -2,7 +2,23 @@ const mockKeychain = new Map();
 const mockMessageStorage = new Map();
 const nodeCrypto = require('crypto');
 
-jest.doMock('react-native-quick-crypto', () => nodeCrypto);
+jest.doMock('react-native-quick-crypto', () => ({
+  ...nodeCrypto,
+  // React Native QuickCrypto accepts ArrayBuffer inputs. Node's crypto module
+  // does not, so adapt only the test double without changing production code.
+  createHash: (algorithm) => {
+    const hash = nodeCrypto.createHash(algorithm);
+    return {
+      update(data, encoding) {
+        hash.update(data instanceof ArrayBuffer ? Buffer.from(data) : data, encoding);
+        return this;
+      },
+      digest(encoding) {
+        return hash.digest(encoding);
+      },
+    };
+  },
+}));
 jest.doMock('react-native-mmkv', () => ({
   MMKV: class MockMMKV {
     getString(key) {
