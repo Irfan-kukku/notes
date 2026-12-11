@@ -173,6 +173,11 @@ describe('PairingRecoveryService v1 — surviving-device-approved replacement', 
     expect(config?.members).toEqual(conversation?.participants);
     expect(config?.devices).toMatchObject({ [SURVIVOR_UID]: SURVIVOR_DEVICE, [NEW_UID]: NEW_DEVICE });
     expect(conversation?.authorizedDevices).toMatchObject({ [SURVIVOR_UID]: SURVIVOR_DEVICE, [NEW_UID]: NEW_DEVICE });
+    expect(conversation?.deviceRecovery).toMatchObject({
+      status: 'verification-required',
+      replacedUid: LOST_UID,
+      replacementUid: NEW_UID,
+    });
     expect(config?.createdAt).toEqual(originalConfig.createdAt);
     expect(config?.unrelatedConfig).toEqual(originalConfig.unrelatedConfig);
     const roomDocs = await db.collection('conversations').get();
