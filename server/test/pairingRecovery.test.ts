@@ -254,10 +254,6 @@ describe('PairingRecoveryService v1 — surviving-device-approved replacement', 
     expect(result).toMatchObject({ success: true, firestoreUpdated: true, claimsReconciled: false, roomId: ROOM_ID });
     expect((await db.doc('privatePair/config').get()).data()?.members).toEqual([SURVIVOR_UID, NEW_UID]);
   });
-  it('documents that the HTTP route must reject non-HTTPS requests before calling the service', () => {
-    const requestUrl = 'http://example.test/api/pairing/recovery';
-    expect(requestUrl.startsWith('https://')).toBe(false);
-  });
   it('captured logs do not contain secrets, UIDs, device IDs, or challenge tokens', async () => {
     const spies = [
       vi.spyOn(console, 'log').mockImplementation(() => undefined),
