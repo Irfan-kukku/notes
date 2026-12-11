@@ -69,10 +69,21 @@ export class FirebaseClient {
     onVerificationRequired: () => void,
     onError?: (error: Error) => void
   ): () => void {
+    let lastMarkerKey: string | null = null;
     return firestore().doc(`conversations/${roomId}`).onSnapshot(
       (snapshot) => {
         const marker = snapshot.data()?.deviceRecovery as Record<string, unknown> | undefined;
-        if (marker?.status === 'verification-required') onVerificationRequired();
+        if (
+          marker?.status === 'verification-required' &&
+          typeof marker.replacedUid === 'string' &&
+          typeof marker.replacementUid === 'string'
+        ) {
+          const markerKey = `${marker.replacedUid}:${marker.replacementUid}`;
+          if (markerKey !== lastMarkerKey) {
+            lastMarkerKey = markerKey;
+            onVerificationRequired();
+          }
+        }
       },
       (error) => onError?.(error)
     );
