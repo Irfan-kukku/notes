@@ -59,3 +59,42 @@ export function createPeerVerificationCode(
   }
   return groups.join(' ');
 }
+export interface PeerApprovalFingerprint {
+  uid: string;
+  peerUid: string;
+  localIdentityKeyFingerprint: string;
+  peerIdentityKeyFingerprint: string;
+  verificationCodeFingerprint: string;
+  approved: boolean;
+}
+
+export interface ExpectedPeerApprovalFingerprint {
+  localUid: string;
+  peerUid: string;
+  localIdentityKeyFingerprint: string;
+  peerIdentityKeyFingerprint: string;
+  verificationCodeFingerprint: string;
+}
+
+/** Checks both account-owned approvals are reciprocal and refer to one code. */
+export function areReciprocalPeerApprovalsValid(
+  localApproval: PeerApprovalFingerprint | null | undefined,
+  peerApproval: PeerApprovalFingerprint | null | undefined,
+  expected: ExpectedPeerApprovalFingerprint
+): boolean {
+  if (!localApproval || !peerApproval) return false;
+  return (
+    localApproval.approved === true &&
+    peerApproval.approved === true &&
+    localApproval.uid === expected.localUid &&
+    localApproval.peerUid === expected.peerUid &&
+    peerApproval.uid === expected.peerUid &&
+    peerApproval.peerUid === expected.localUid &&
+    localApproval.localIdentityKeyFingerprint === expected.localIdentityKeyFingerprint &&
+    localApproval.peerIdentityKeyFingerprint === expected.peerIdentityKeyFingerprint &&
+    peerApproval.localIdentityKeyFingerprint === expected.peerIdentityKeyFingerprint &&
+    peerApproval.peerIdentityKeyFingerprint === expected.localIdentityKeyFingerprint &&
+    localApproval.verificationCodeFingerprint === expected.verificationCodeFingerprint &&
+    peerApproval.verificationCodeFingerprint === expected.verificationCodeFingerprint
+  );
+}
