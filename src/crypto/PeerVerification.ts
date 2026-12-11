@@ -48,13 +48,13 @@ export function createPeerVerificationCode(
     identityEntry(localUserId, localIdentityKeyBase64),
     identityEntry(peerUserId, peerIdentityKeyBase64),
   ].sort();
-  const digest = QuickCrypto.createHash('sha256')
+  const digest = QuickCrypto.createHash('sha512')
     .update(`${VERIFICATION_VERSION}|${entries[0]}|${entries[1]}`, 'utf8')
     .digest();
 
   const groups: string[] = [];
   for (let index = 0; index < 12; index += 1) {
-    const value = digest.readUInt16BE(index * 2) % 100000;
+    const value = digest.readUInt32BE(index * 4) % 100000;
     groups.push(String(value).padStart(5, '0'));
   }
   return groups.join(' ');
