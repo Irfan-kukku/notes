@@ -24,6 +24,33 @@ service cloud.firestore {
         request.auth.uid in room.participants;
     }
 
+    // Enforce mutual replacement approval at the Firestore write boundary as
+    // well as in the app, so a request already in flight cannot bypass the UI.
+    function isReplacementIdentityVerified(roomId) {
+      let room = get(/databases/$(database)/documents/conversations/$(roomId)).data;
+      let members = get(/databases/$(database)/documents/privatePair/config).data.members;
+      let peerUid = members[0] == request.auth.uid ? members[1] : members[0];
+      let localApprovalPath = /databases/$(database)/documents/conversations/$(roomId)/deviceVerifications/$(request.auth.uid);
+      let peerApprovalPath = /databases/$(database)/documents/conversations/$(roomId)/deviceVerifications/$(peerUid);
+      let localApproval = get(localApprovalPath).data;
+      let peerApproval = get(peerApprovalPath).data;
+      return !('deviceRecovery' in room) ||
+        room.deviceRecovery.status != 'verification-required' ||
+        (
+          exists(localApprovalPath) &&
+          exists(peerApprovalPath) &&
+          localApproval.approved == true &&
+          peerApproval.approved == true &&
+          localApproval.uid == request.auth.uid &&
+          localApproval.peerUid == peerUid &&
+          peerApproval.uid == peerUid &&
+          peerApproval.peerUid == request.auth.uid &&
+          localApproval.localIdentityKeyFingerprint == peerApproval.peerIdentityKeyFingerprint &&
+          localApproval.peerIdentityKeyFingerprint == peerApproval.localIdentityKeyFingerprint &&
+          localApproval.verificationCodeFingerprint == peerApproval.verificationCodeFingerprint
+        );
+    }
+
     match /privatePair/config {
       // Allow an authenticated first-time device to discover that pairing has
       // not been configured yet. Once the document exists, only the two
@@ -86,6 +113,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isAuthorizedParticipant(roomId);
         allow create: if isAuthorizedParticipant(roomId) &&
+          isReplacementIdentityVerified(roomId) &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.recipientId is string &&
           request.resource.data.recipientId != request.auth.uid &&
