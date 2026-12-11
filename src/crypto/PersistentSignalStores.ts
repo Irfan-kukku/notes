@@ -151,13 +151,21 @@ export class PersistentSignalProtocolStore implements StorageType {
 
   async isExplicitlyApprovedIdentity(encodedAddress: string, publicKey: ArrayBuffer): Promise<boolean> {
     const cleanId = encodedAddress.split('.')[0];
-    const approved = await read(`${SERVICE_PREFIX}approved-remote.${cleanId}`);
-    return approved !== null && approved === encodeArrayBuffer(publicKey);
+    const [approved, storedIdentity] = await Promise.all([
+      read(`${SERVICE_PREFIX}approved-remote.${cleanId}`),
+      read(`${SERVICE_PREFIX}remote.${cleanId}`),
+    ]);
+    const expected = encodeArrayBuffer(publicKey);
+    return approved !== null && approved === storedIdentity && approved === expected;
   }
 
   async hasExplicitPeerApproval(encodedAddress: string): Promise<boolean> {
     const cleanId = encodedAddress.split('.')[0];
-    return (await read(`${SERVICE_PREFIX}approved-remote.${cleanId}`)) !== null;
+    const [approved, storedIdentity] = await Promise.all([
+      read(`${SERVICE_PREFIX}approved-remote.${cleanId}`),
+      read(`${SERVICE_PREFIX}remote.${cleanId}`),
+    ]);
+    return approved !== null && approved === storedIdentity;
   }
 
   async loadPreKey(keyId: string | number): Promise<KeyPairType | undefined> {
